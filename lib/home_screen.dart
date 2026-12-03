@@ -8,6 +8,8 @@ import 'package:intl/intl.dart';
 import 'package:quick_actions/quick_actions.dart';
 
 import 'db.dart';
+import 'firebase_sync.dart';
+import 'login_screen.dart';
 import 'pdf_importer.dart';
 import 'sms_parser.dart';
 import 'widget_sync.dart';
@@ -80,9 +82,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _load().then((_) {
       if (mounted) unawaited(updateHomeWidget());
     });
+    _syncCloud();
     _initShortcuts();
     // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
     // _init();
+  }
+
+  Future<void> _syncCloud() async {
+    try {
+      await CloudSync.syncAll();
+      if (mounted) await _load();
+    } catch (_) {}
+  }
+
+  Future<void> _signOut() async {
+    await CloudSync.signOut();
+    if (!mounted) return;
+    Navigator.of(context).pushAndRemoveUntil(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+      (_) => false,
+    );
   }
 
   @override
@@ -641,6 +660,76 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       appBar: AppBar(
         centerTitle: true,
         scrolledUnderElevation: 0,
+        leading: PopupMenuButton<String>(
+          tooltip: 'Account',
+          icon: CircleAvatar(
+            radius: 15,
+            backgroundColor: scheme.primaryContainer,
+            child: Icon(
+              Icons.person_outline_rounded,
+              size: 18,
+              color: scheme.onPrimaryContainer,
+            ),
+          ),
+          onSelected: (v) {
+            if (v == 'sync') _syncCloud();
+            if (v == 'logout') _signOut();
+          },
+          itemBuilder: (_) {
+            final user = CloudSync.currentUser;
+            final title = (user?.displayName?.trim().isNotEmpty ?? false)
+                ? user!.displayName!
+                : (user?.email ?? user?.phoneNumber ?? 'Signed in');
+            return [
+              PopupMenuItem<String>(
+                enabled: false,
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
+                  children: [
+                    Text(
+                      title,
+                      style: TextStyle(
+                        fontWeight: FontWeight.w700,
+                        color: scheme.onSurface,
+                      ),
+                    ),
+                    if ((user?.displayName?.trim().isNotEmpty ?? false) &&
+                        (user?.email != null || user?.phoneNumber != null))
+                      Text(
+                        user?.email ?? user?.phoneNumber ?? '',
+                        style: TextStyle(
+                          fontSize: 12,
+                          color: scheme.onSurfaceVariant,
+                        ),
+                      ),
+                  ],
+                ),
+              ),
+              const PopupMenuDivider(),
+              const PopupMenuItem<String>(
+                value: 'sync',
+                child: Row(
+                  children: [
+                    Icon(Icons.sync_rounded, size: 18),
+                    SizedBox(width: 8),
+                    Text('Sync now'),
+                  ],
+                ),
+              ),
+              PopupMenuItem<String>(
+                value: 'logout',
+                child: Row(
+                  children: [
+                    Icon(Icons.logout_rounded, size: 18, color: _red),
+                    const SizedBox(width: 8),
+                    Text('Sign out', style: TextStyle(color: _red)),
+                  ],
+                ),
+              ),
+            ];
+          },
+        ),
         title: Container(
           decoration: BoxDecoration(
             color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),

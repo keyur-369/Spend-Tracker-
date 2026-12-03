@@ -1,0 +1,55 @@
+{
+  "project_info": {
+    "project_number": "603073975441",
+    "project_id": "spend-tracker-107cd",
+    "storage_bucket": "spend-tracker-107cd.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:603073975441:android:3af9c82309205bb0ef9b30",
+        "android_client_info": {
+          "package_name": "com.spendtracker.app"
+        }
+      },
+      "oauth_client": [
+        {
+          "client_id": "603073975441-12pbsfp50kljba9e53dt4m3e41g5lbf9.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.spendtracker.app",
+            "certificate_hash": "4061f985f22e6322660492631d75297e3841cb20"
+          }
+        },
+        {
+          "client_id": "603073975441-2860nthev6ii4cttdr3tlsnlrhcaefrp.apps.googleusercontent.com",
+          "client_type": 1,
+          "android_info": {
+            "package_name": "com.spendtracker.app",
+            "certificate_hash": "825b7fd2a3a96393fb013b0ad50adc5fbca09d42"
+          }
+        },
+        {
+          "client_id": "603073975441-vrdhhpps3hkjbc8mdrd3j7v2od1ioecv.apps.googleusercontent.com",
+          "client_type": 3
+        }
+      ],
+      "api_key": [
+        {
+          "current_key": "AIzaSyB7E31UtyPvYMaT2XZ2_czBHaX7Pr_H0ns"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": [
+            {
+              "client_id": "603073975441-vrdhhpps3hkjbc8mdrd3j7v2od1ioecv.apps.googleusercontent.com",
+              "client_type": 3
+            }
+          ]
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}

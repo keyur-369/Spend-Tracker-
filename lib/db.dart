@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
+import 'firebase_sync.dart';
 import 'widget_sync.dart';
 
 typedef Rec = Map<String, Object?>;
@@ -85,8 +86,11 @@ class DB {
     }
     final id = await d.insert('txns', row,
         conflictAlgorithm: ConflictAlgorithm.ignore);
-    if (id != 0 && updateWidget) {
-      unawaited(updateHomeWidget());
+    if (id != 0) {
+      unawaited(CloudSync.pushTxn(row));
+      if (updateWidget) {
+        unawaited(updateHomeWidget());
+      }
     }
     return id != 0;
   }
@@ -118,6 +122,11 @@ class DB {
           where: 'ref=?',
           whereArgs: [ref],
         );
+        final updated =
+            await d.query('txns', where: 'ref=?', whereArgs: [ref], limit: 1);
+        if (updated.isNotEmpty) {
+          unawaited(CloudSync.pushTxn(updated.first));
+        }
         unawaited(updateHomeWidget());
         return PdfTxnStatus.mergedSelf;
       }
@@ -144,17 +153,19 @@ class DB {
     required double closing,
   }) async {
     final d = await db;
+    final row = <String, Object?>{
+      'account_key': accountKey,
+      'month': month,
+      'bank_name': bankName,
+      'opening': opening,
+      'closing': closing,
+    };
     await d.insert(
       'bank_balances',
-      {
-        'account_key': accountKey,
-        'month': month,
-        'bank_name': bankName,
-        'opening': opening,
-        'closing': closing,
-      },
+      row,
       conflictAlgorithm: ConflictAlgorithm.replace,
     );
+    unawaited(CloudSync.pushBankBalance(row));
   }
 
   static Future<List<Rec>> bankBalances(int month) async => (await db).query(
@@ -190,20 +201,23 @@ class DB {
   }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
-    await d.insert('txns', {
+    final row = <String, Object?>{
       'ref': 'manual-$now',
       'amount': amount,
       'type': type,
       'party': party,
       'remark': _norm(remark),
       'date': now,
-    });
+    };
+    await d.insert('txns', row);
+    unawaited(CloudSync.pushTxn(row));
     unawaited(updateHomeWidget());
   }
 
   static Future<void> delete(String ref) async {
     final d = await db;
     await d.delete('txns', where: 'ref=?', whereArgs: [ref]);
+    unawaited(CloudSync.deleteTxn(ref));
     unawaited(updateHomeWidget());
   }
 
@@ -214,6 +228,7 @@ class DB {
     await d.insert('payee_map', {'party': party, 'remark': r},
         conflictAlgorithm: ConflictAlgorithm.replace);
     await d.update('txns', {'remark': r}, where: 'party=?', whereArgs: [party]);
+    unawaited(CloudSync.pushRemark(party, r));
     unawaited(updateHomeWidget());
   }
 
