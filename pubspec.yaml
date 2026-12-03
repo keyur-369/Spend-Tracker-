@@ -1,0 +1,28 @@
+name: spend_tracker
+description: Auto spending tracker from UPI bank SMS with remarks.
+publish_to: "none"
+version: 1.0.0+1
+
+environment:
+  sdk: ">=3.0.0 <4.0.0"
+
+dependencies:
+  flutter:
+    sdk: flutter
+  another_telephony: ^0.4.1
+  sqflite: ^2.3.0
+  path: ^1.9.0
+  permission_handler: ^11.3.0
+  intl: ^0.19.0
+  file_picker: ^13.4.1
+  syncfusion_flutter_pdf: ^35.1.43
+  home_widget: ^0.7.0
+  quick_actions: ^1.1.0
+
+dev_dependencies:
+  flutter_test:
+    sdk: flutter
+  flutter_lints: ^3.0.0
+
+flutter:
+  uses-material-design: true

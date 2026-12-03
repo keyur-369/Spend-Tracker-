@@ -1,0 +1,246 @@
+import 'dart:async';
+
+import 'package:path/path.dart';
+import 'package:sqflite/sqflite.dart';
+
+import 'widget_sync.dart';
+
+typedef Rec = Map<String, Object?>;
+
+enum PdfTxnStatus { added, mergedSelf, linked, duplicate }
+
+/// Local SQLite storage. Everything stays on the phone (free, offline).
+class DB {
+  static Database? _db;
+
+  static Future<Database> get db async => _db ??= await _open();
+
+  static Future<Database> _open() async {
+    final path = join(await getDatabasesPath(), 'spend.db');
+    return openDatabase(
+      path,
+      version: 3,
+      onCreate: (d, _) async {
+        await d.execute('''CREATE TABLE txns(
+          ref TEXT PRIMARY KEY,
+          amount REAL NOT NULL,
+          type TEXT NOT NULL,
+          party TEXT NOT NULL,
+          remark TEXT,
+          date INTEGER NOT NULL,
+          account_key TEXT)''');
+        await d.execute(
+            'CREATE TABLE payee_map(party TEXT PRIMARY KEY, remark TEXT NOT NULL)');
+        await d.execute('''CREATE TABLE bank_balances(
+          account_key TEXT NOT NULL,
+          month INTEGER NOT NULL,
+          bank_name TEXT NOT NULL,
+          opening REAL NOT NULL,
+          closing REAL NOT NULL,
+          PRIMARY KEY (account_key, month))''');
+      },
+      onUpgrade: (d, oldVersion, _) async {
+        if (oldVersion < 2) {
+          await d.execute('''CREATE TABLE IF NOT EXISTS bank_balances(
+            account_key TEXT NOT NULL,
+            month INTEGER NOT NULL,
+            bank_name TEXT NOT NULL,
+            opening REAL NOT NULL,
+            closing REAL NOT NULL,
+            PRIMARY KEY (account_key, month))''');
+        }
+        if (oldVersion < 3) {
+          await d.execute('ALTER TABLE txns ADD COLUMN account_key TEXT');
+        }
+      },
+    );
+  }
+
+  static String _norm(String s) => s.trim().toLowerCase();
+
+  /// Insert a parsed transaction. Duplicate UPI refs are ignored.
+  /// If the payee already has a remark saved, it is applied automatically.
+  /// Returns true if a new row was inserted.
+  static Future<bool> insert(Rec t, {bool updateWidget = true}) async {
+    final d = await db;
+    final row = Rec.from(t);
+    if (row['remark'] == null) {
+      final m = await d.query('payee_map',
+          where: 'party=?', whereArgs: [row['party']], limit: 1);
+      if (m.isNotEmpty) row['remark'] = m.first['remark'];
+    }
+    final id = await d.insert('txns', row,
+        conflictAlgorithm: ConflictAlgorithm.ignore);
+    if (id != 0 && updateWidget) {
+      unawaited(updateHomeWidget());
+    }
+    return id != 0;
+  }
+
+  /// Insert a parsed transaction from a bank PDF.
+  /// If the same UPI ref already exists with the opposite type (debit vs credit)
+  /// from another bank account, merges both into a single `'self'` transfer row.
+  static Future<PdfTxnStatus> insertFromPdf(Rec t,
+      {required String bankLabel}) async {
+    final d = await db;
+    final ref = t['ref'] as String;
+    final existing =
+        await d.query('txns', where: 'ref=?', whereArgs: [ref], limit: 1);
+    if (existing.isNotEmpty) {
+      final oldType = existing.first['type'] as String;
+      final newType = t['type'] as String;
+      if (oldType != newType && oldType != 'self' && newType != 'self') {
+        final oldParty = existing.first['party'] as String;
+        final label = newType == 'credit'
+            ? '$oldParty → $bankLabel'
+            : '$bankLabel → $oldParty';
+        await d.update(
+          'txns',
+          {
+            'type': 'self',
+            'party': label,
+            'remark': 'self transfer',
+          },
+          where: 'ref=?',
+          whereArgs: [ref],
+        );
+        unawaited(updateHomeWidget());
+        return PdfTxnStatus.mergedSelf;
+      }
+      if (existing.first['account_key'] == null && t['account_key'] != null) {
+        await d.update(
+          'txns',
+          {'account_key': t['account_key']},
+          where: 'ref=?',
+          whereArgs: [ref],
+        );
+        return PdfTxnStatus.linked;
+      }
+      return PdfTxnStatus.duplicate;
+    }
+    final inserted = await insert(t);
+    return inserted ? PdfTxnStatus.added : PdfTxnStatus.duplicate;
+  }
+
+  static Future<void> saveBankBalance({
+    required String accountKey,
+    required int month,
+    required String bankName,
+    required double opening,
+    required double closing,
+  }) async {
+    final d = await db;
+    await d.insert(
+      'bank_balances',
+      {
+        'account_key': accountKey,
+        'month': month,
+        'bank_name': bankName,
+        'opening': opening,
+        'closing': closing,
+      },
+      conflictAlgorithm: ConflictAlgorithm.replace,
+    );
+  }
+
+  static Future<List<Rec>> bankBalances(int month) async => (await db).query(
+        'bank_balances',
+        where: 'month=?',
+        whereArgs: [month],
+        orderBy: 'bank_name ASC',
+      );
+
+  static Future<List<Rec>> byAccount(
+      String accountKey, int from, int to) async {
+    final d = await db;
+    final banks =
+        await d.query('bank_balances', where: 'month=?', whereArgs: [from]);
+    if (banks.length <= 1) {
+      return d.rawQuery(
+        "SELECT * FROM txns WHERE (account_key=? OR (account_key IS NULL AND party != 'cash')) AND date>=? AND date<? ORDER BY date DESC",
+        [accountKey, from, to],
+      );
+    }
+    return d.rawQuery(
+      'SELECT * FROM txns WHERE account_key=? AND date>=? AND date<? ORDER BY date DESC',
+      [accountKey, from, to],
+    );
+  }
+
+  /// Entry typed by hand (cash etc.).
+  static Future<void> addManual(double amount, String type, String remark) async {
+    final d = await db;
+    final now = DateTime.now().millisecondsSinceEpoch;
+    await d.insert('txns', {
+      'ref': 'manual-$now',
+      'amount': amount,
+      'type': type,
+      'party': 'cash',
+      'remark': _norm(remark),
+      'date': now,
+    });
+    unawaited(updateHomeWidget());
+  }
+
+  static Future<void> delete(String ref) async {
+    final d = await db;
+    await d.delete('txns', where: 'ref=?', whereArgs: [ref]);
+    unawaited(updateHomeWidget());
+  }
+
+  /// Save a remark once for a payee; applies to all past + future payments.
+  static Future<void> setRemark(String party, String remark) async {
+    final d = await db;
+    final r = _norm(remark);
+    await d.insert('payee_map', {'party': party, 'remark': r},
+        conflictAlgorithm: ConflictAlgorithm.replace);
+    await d.update('txns', {'remark': r}, where: 'party=?', whereArgs: [party]);
+    unawaited(updateHomeWidget());
+  }
+
+  static Future<Map<String, double>> totals(int from, int to) async {
+    final rows = await (await db).rawQuery(
+        'SELECT type, SUM(amount) s FROM txns WHERE date>=? AND date<? GROUP BY type',
+        [from, to]);
+    final m = <String, double>{'debit': 0, 'credit': 0};
+    for (final r in rows) {
+      m[r['type'] as String] = (r['s'] as num).toDouble();
+    }
+    return m;
+  }
+
+  /// Spending grouped by remark (tea, petrol, ...).
+  static Future<List<Rec>> spendByRemark(int from, int to) async =>
+      (await db).rawQuery('''SELECT remark, COUNT(*) cnt, SUM(amount) total
+        FROM txns
+        WHERE type='debit' AND remark IS NOT NULL AND date>=? AND date<?
+        GROUP BY remark ORDER BY total DESC''', [from, to]);
+
+  /// Different stores/payees inside one remark.
+  static Future<List<Rec>> storesInRemark(String remark, int from, int to) async =>
+      (await db).rawQuery('''SELECT party, COUNT(*) cnt, SUM(amount) total
+        FROM txns
+        WHERE type='debit' AND remark=? AND date>=? AND date<?
+        GROUP BY party ORDER BY total DESC''', [remark, from, to]);
+
+  /// Money received, grouped by remark/name (mom, dad, split...) or payee id.
+  static Future<List<Rec>> received(int from, int to) async =>
+      (await db).rawQuery('''SELECT COALESCE(remark, party) name,
+          COUNT(*) cnt, SUM(amount) total, GROUP_CONCAT(DISTINCT party) parties
+        FROM txns
+        WHERE type='credit' AND date>=? AND date<?
+        GROUP BY name ORDER BY total DESC''', [from, to]);
+
+  /// Payees that still need a remark, split by paid (debit) and received (credit).
+  static Future<List<Rec>> untagged(int from, int to) async =>
+      (await db).rawQuery('''SELECT party, COUNT(*) cnt,
+          SUM(CASE WHEN type='debit' THEN amount ELSE 0 END) debit,
+          SUM(CASE WHEN type='credit' THEN amount ELSE 0 END) credit
+        FROM txns
+        WHERE remark IS NULL AND date>=? AND date<?
+        GROUP BY party, type ORDER BY (debit + credit) DESC''', [from, to]);
+
+  static Future<List<Rec>> all(int from, int to) async => (await db).rawQuery(
+      'SELECT * FROM txns WHERE date>=? AND date<? ORDER BY date DESC',
+      [from, to]);
+}

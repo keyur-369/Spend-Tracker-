@@ -1,0 +1,53 @@
+import 'package:home_widget/home_widget.dart';
+import 'package:intl/intl.dart';
+
+import 'db.dart';
+
+const _widgetProvider = 'com.example.spend_tracker.SpendWidgetProvider';
+
+final _widgetMoney =
+    NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
+String _capRemark(String s) {
+  if (s.isEmpty || s.contains('@')) return s;
+  return s[0].toUpperCase() + s.substring(1);
+}
+
+/// Computes the current month's Spent/Received totals and top spending remark,
+/// saves them to HomeWidget storage, and triggers an Android widget refresh.
+Future<void> updateHomeWidget() async {
+  try {
+    final now = DateTime.now();
+    final from = DateTime(now.year, now.month).millisecondsSinceEpoch;
+    final to = DateTime(now.year, now.month + 1).millisecondsSinceEpoch;
+
+    final totals = await DB.totals(from, to);
+    final byRemark = await DB.spendByRemark(from, to);
+
+    final spent = _widgetMoney.format(totals['debit'] ?? 0);
+    final received = _widgetMoney.format(totals['credit'] ?? 0);
+
+    var topRemark = 'No expenses yet';
+    if (byRemark.isNotEmpty) {
+      final top = byRemark.first;
+      final name = _capRemark((top['remark'] as String?) ?? '');
+      final total = _widgetMoney.format((top['total'] as num?) ?? 0);
+      if (name.isNotEmpty) {
+        topRemark = '$name $total';
+      }
+    }
+
+    final monthLabel = DateFormat('MMM yyyy').format(now);
+
+    await Future.wait([
+      HomeWidget.saveWidgetData<String>('spent', spent),
+      HomeWidget.saveWidgetData<String>('received', received),
+      HomeWidget.saveWidgetData<String>('top_remark', topRemark),
+      HomeWidget.saveWidgetData<String>('month_label', monthLabel),
+    ]);
+
+    await HomeWidget.updateWidget(qualifiedAndroidName: _widgetProvider);
+  } catch (_) {
+    // Ignore errors in unsupported environments or tests.
+  }
+}
