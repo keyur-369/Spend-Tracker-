@@ -17,20 +17,20 @@ class SpendWidgetProvider : HomeWidgetProvider() {
     ) {
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.spend_widget).apply {
+                val monthLabel =
+                    widgetData.getString("month_label", "This month") ?: "This month"
                 val spent = widgetData.getString("spent", "₹0") ?: "₹0"
                 val received = widgetData.getString("received", "₹0") ?: "₹0"
                 val topRemark =
                     widgetData.getString("top_remark", "No expenses yet") ?: "No expenses yet"
-                val monthLabel =
-                    widgetData.getString("month_label", "This month") ?: "This month"
 
-                setTextViewText(R.id.widget_spent, spent)
-                setTextViewText(R.id.widget_received, received)
-                setTextViewText(R.id.widget_top_remark, topRemark)
-                setTextViewText(R.id.widget_month, monthLabel)
+                setTextViewText(R.id.tv_month, monthLabel)
+                setTextViewText(R.id.tv_spent, spent)
+                setTextViewText(R.id.tv_received, "↓ $received")
+                setTextViewText(R.id.tv_top, topRemark)
 
                 setOnClickPendingIntent(
-                    R.id.widget_totals_area,
+                    R.id.widget_root,
                     HomeWidgetLaunchIntent.getActivity(
                         context,
                         MainActivity::class.java,
@@ -41,7 +41,7 @@ class SpendWidgetProvider : HomeWidgetProvider() {
                     R.id.btn_add_spent,
                     HomeWidgetLaunchIntent.getActivity(
                         context,
-                        MainActivity::class.java,
+                        QuickAddActivity::class.java,
                         Uri.parse("spendtracker://add?type=debit")
                     )
                 )
@@ -49,7 +49,7 @@ class SpendWidgetProvider : HomeWidgetProvider() {
                     R.id.btn_add_received,
                     HomeWidgetLaunchIntent.getActivity(
                         context,
-                        MainActivity::class.java,
+                        QuickAddActivity::class.java,
                         Uri.parse("spendtracker://add?type=credit")
                     )
                 )

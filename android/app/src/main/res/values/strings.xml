@@ -1,4 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="widget_description">View this month\'s spent and received totals, top spending remark, and quick-add entries.</string>
+    <string name="minimal_widget_description">Minimal transparent widget showing this month\'s Spent (red) and Received (green) totals.</string>
 </resources>

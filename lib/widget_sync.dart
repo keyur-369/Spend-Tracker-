@@ -4,6 +4,8 @@ import 'package:intl/intl.dart';
 import 'db.dart';
 
 const _widgetProvider = 'com.example.spend_tracker.SpendWidgetProvider';
+const _miniWidgetProvider =
+    'com.example.spend_tracker.SpendMiniWidgetProvider';
 
 final _widgetMoney =
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
@@ -46,7 +48,10 @@ Future<void> updateHomeWidget() async {
       HomeWidget.saveWidgetData<String>('month_label', monthLabel),
     ]);
 
-    await HomeWidget.updateWidget(qualifiedAndroidName: _widgetProvider);
+    await Future.wait([
+      HomeWidget.updateWidget(qualifiedAndroidName: _widgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _miniWidgetProvider),
+    ]);
   } catch (_) {
     // Ignore errors in unsupported environments or tests.
   }

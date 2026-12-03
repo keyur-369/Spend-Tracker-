@@ -116,6 +116,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) {
       unawaited(updateHomeWidget());
+    } else if (state == AppLifecycleState.resumed) {
+      _load();
+      _syncCloud();
     }
   }
 
