@@ -12,8 +12,18 @@ enum PdfTxnStatus { added, mergedSelf, linked, duplicate }
 /// Local SQLite storage. Everything stays on the phone (free, offline).
 class DB {
   static Database? _db;
+  static Future<Database>? _opening;
 
-  static Future<Database> get db async => _db ??= await _open();
+  static Future<Database> get db async {
+    if (_db != null && _db!.isOpen) return _db!;
+    try {
+      _db = await (_opening ??= _open());
+      return _db!;
+    } catch (_) {
+      _opening = null;
+      rethrow;
+    }
+  }
 
   static Future<Database> _open() async {
     final path = join(await getDatabasesPath(), 'spend.db');
@@ -50,7 +60,11 @@ class DB {
             PRIMARY KEY (account_key, month))''');
         }
         if (oldVersion < 3) {
-          await d.execute('ALTER TABLE txns ADD COLUMN account_key TEXT');
+          final cols = await d.rawQuery('PRAGMA table_info(txns)');
+          final hasAccountKey = cols.any((c) => c['name'] == 'account_key');
+          if (!hasAccountKey) {
+            await d.execute('ALTER TABLE txns ADD COLUMN account_key TEXT');
+          }
         }
       },
     );
@@ -167,15 +181,20 @@ class DB {
     );
   }
 
-  /// Entry typed by hand (cash etc.).
-  static Future<void> addManual(double amount, String type, String remark) async {
+  /// Entry typed by hand (cash or online).
+  static Future<void> addManual(
+    double amount,
+    String type,
+    String remark, {
+    String party = 'cash',
+  }) async {
     final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
     await d.insert('txns', {
       'ref': 'manual-$now',
       'amount': amount,
       'type': type,
-      'party': 'cash',
+      'party': party,
       'remark': _norm(remark),
       'date': now,
     });

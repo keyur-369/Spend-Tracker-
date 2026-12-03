@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:ui';
 
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:quick_actions/quick_actions.dart';
@@ -26,11 +28,6 @@ String _cap(String s) {
 }
 
 String _amount(Object? v) => _money.format((v as num?) ?? 0);
-
-String _initial(String s) {
-  final t = s.trim();
-  return t.isEmpty ? '?' : t[0].toUpperCase();
-}
 
 IconData _remarkIcon(String remark) {
   switch (remark.toLowerCase().trim()) {
@@ -62,39 +59,27 @@ class HomeScreen extends StatefulWidget {
 class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
-  int _tab = 0;
-  String _untaggedQuery = '';
-  int _untaggedSection = 0;
+  String _filter = 'all'; // 'all', 'debit', 'credit', 'untagged'
+  String? _selectedRemark;
+  final _scrollCtrl = ScrollController();
+  final _txnsKey = GlobalKey();
   StreamSubscription<Uri?>? _widgetClickSub;
   bool _addDialogOpen = false;
 
   double _spentTotal = 0;
   double _recvTotal = 0;
   List<Rec> _byRemark = [];
-  Map<String, List<Rec>> _stores = {};
-  List<Rec> _recvList = [];
   List<Rec> _untagged = [];
   List<Rec> _all = [];
   List<Rec> _bankBalances = [];
-
-  // 0 = Spent, 1 = Received (swipe or tap toggle to switch)
-  int _section = 0;
-  int _slideDir = 1;
-
-  void _setSection(int i) {
-    if (i == _section) return;
-    setState(() {
-      _slideDir = i > _section ? 1 : -1;
-      _section = i;
-    });
-  }
 
   @override
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
-    _load();
-    unawaited(updateHomeWidget());
+    _load().then((_) {
+      if (mounted) unawaited(updateHomeWidget());
+    });
     _initShortcuts();
     // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
     // _init();
@@ -104,6 +89,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
     _widgetClickSub?.cancel();
+    _scrollCtrl.dispose();
     super.dispose();
   }
 
@@ -172,7 +158,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       final type = uri.queryParameters['type'] == 'credit' ? 'credit' : 'debit';
       _addManual(initialType: type);
     } else if (uri.host == 'untagged') {
-      setState(() => _tab = 1);
+      setState(() {
+        _filter = 'untagged';
+        _selectedRemark = null;
+      });
+      WidgetsBinding.instance.addPostFrameCallback((_) {
+        final ctx = _txnsKey.currentContext;
+        if (ctx != null) {
+          Scrollable.ensureVisible(ctx,
+              duration: const Duration(milliseconds: 300),
+              curve: Curves.easeOutCubic);
+        }
+      });
     }
   }
 
@@ -392,30 +389,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final from = _month.millisecondsSinceEpoch;
     final to = DateTime(_month.year, _month.month + 1).millisecondsSinceEpoch;
 
-    final totals = await DB.totals(from, to);
-    final byRemark = await DB.spendByRemark(from, to);
-    final stores = <String, List<Rec>>{};
-    for (final r in byRemark) {
-      final key = r['remark'] as String;
-      stores[key] = await DB.storesInRemark(key, from, to);
-    }
-    final recv = await DB.received(from, to);
-    final untagged = await DB.untagged(from, to);
-    final all = await DB.all(from, to);
-    final balances = await DB.bankBalances(from);
+    try {
+      final results = await Future.wait<dynamic>([
+        DB.totals(from, to),
+        DB.spendByRemark(from, to),
+        DB.untagged(from, to),
+        DB.all(from, to),
+        DB.bankBalances(from),
+      ]);
 
-    if (!mounted) return;
-    setState(() {
-      _spentTotal = totals['debit'] ?? 0;
-      _recvTotal = totals['credit'] ?? 0;
-      _byRemark = byRemark;
-      _stores = stores;
-      _recvList = recv;
-      _untagged = untagged;
-      _all = all;
-      _bankBalances = balances;
-      _loading = false;
-    });
+      final totals = results[0] as Map<String, double>;
+      final byRemark = results[1] as List<Rec>;
+      final untagged = results[2] as List<Rec>;
+      final all = results[3] as List<Rec>;
+      final balances = results[4] as List<Rec>;
+
+      if (!mounted) return;
+      setState(() {
+        _spentTotal = totals['debit'] ?? 0;
+        _recvTotal = totals['credit'] ?? 0;
+        _byRemark = byRemark;
+        _untagged = untagged;
+        _all = all;
+        _bankBalances = balances;
+        _loading = false;
+      });
+    } catch (_) {
+      if (!mounted) return;
+      setState(() => _loading = false);
+    }
   }
 
   void _shift(int d) {
@@ -433,6 +435,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     return showDialog<String>(
       context: context,
       builder: (ctx) => AlertDialog(
+        scrollable: true,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title: Text(title),
         content: Column(
@@ -490,10 +493,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final amt = TextEditingController();
     final rem = TextEditingController();
     var type = initialType;
+    var paymentType = 'cash';
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
+          scrollable: true,
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
           title: const Text('Add entry'),
@@ -541,6 +546,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
               ),
+              const SizedBox(height: 12),
+              DropdownButtonFormField<String>(
+                initialValue: paymentType,
+                decoration: InputDecoration(
+                  labelText: 'Payment type',
+                  filled: true,
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(14),
+                    borderSide: BorderSide.none,
+                  ),
+                ),
+                borderRadius: BorderRadius.circular(14),
+                items: const [
+                  DropdownMenuItem(
+                    value: 'cash',
+                    child: Row(
+                      children: [
+                        Icon(Icons.payments_outlined, size: 18),
+                        SizedBox(width: 8),
+                        Text('Cash'),
+                      ],
+                    ),
+                  ),
+                  DropdownMenuItem(
+                    value: 'online',
+                    child: Row(
+                      children: [
+                        Icon(Icons.qr_code_rounded, size: 18),
+                        SizedBox(width: 8),
+                        Text('Online'),
+                      ],
+                    ),
+                  ),
+                ],
+                onChanged: (v) {
+                  if (v != null) setS(() => paymentType = v);
+                },
+              ),
             ],
           ),
           actions: [
@@ -558,7 +601,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     if (ok != true) return;
     final a = double.tryParse(amt.text.trim());
     if (a == null || a <= 0 || rem.text.trim().isEmpty) return;
-    await DB.addManual(a, type, rem.text);
+    await DB.addManual(a, type, rem.text, party: paymentType);
     await _load();
   }
 
@@ -634,15 +677,12 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       body: Stack(
         children: [
           if (_loading)
-            const Center(child: CircularProgressIndicator())
+            const _HomeSkeleton()
           else
-            IndexedStack(
-              index: _tab,
-              children: [_summaryTab(), _untaggedTab(), _allTab()],
-            ),
+            _unifiedScreen(),
           Positioned(
-            left: 20,
-            right: 20,
+            left: 16,
+            right: 16,
             bottom: 20,
             child: SafeArea(
               top: false,
@@ -656,7 +696,56 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _floatingBottomBar() {
     final scheme = Theme.of(context).colorScheme;
-    final hasData = _all.isNotEmpty || _bankBalances.isNotEmpty;
+    final isDark = Theme.of(context).brightness == Brightness.dark;
+    final hasData = _all.isNotEmpty;
+    final tabs = <({
+      String key,
+      String label,
+      IconData icon,
+      IconData activeIcon,
+      int? count,
+      bool alert,
+    })>[
+      (
+        key: 'all',
+        label: 'All',
+        icon: Icons.receipt_long_outlined,
+        activeIcon: Icons.receipt_long_rounded,
+        count: _all.length,
+        alert: false,
+      ),
+      (
+        key: 'debit',
+        label: 'Spent',
+        icon: Icons.arrow_upward_rounded,
+        activeIcon: Icons.arrow_upward_rounded,
+        count: null,
+        alert: false,
+      ),
+      (
+        key: 'credit',
+        label: 'Received',
+        icon: Icons.arrow_downward_rounded,
+        activeIcon: Icons.arrow_downward_rounded,
+        count: null,
+        alert: false,
+      ),
+      if (_untagged.isNotEmpty)
+        (
+          key: 'untagged',
+          label: 'Untagged',
+          icon: Icons.label_outline_rounded,
+          activeIcon: Icons.label_rounded,
+          count: _untagged.length,
+          alert: true,
+        ),
+    ];
+
+    final rawIndex = _selectedRemark != null
+        ? -1
+        : tabs.indexWhere((t) => t.key == _filter);
+    final activeIndex = rawIndex >= 0 ? rawIndex : 0;
+
     return Row(
       mainAxisAlignment:
           hasData ? MainAxisAlignment.start : MainAxisAlignment.end,
@@ -664,146 +753,150 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         if (hasData) ...[
           Expanded(
             child: Container(
-              padding: const EdgeInsets.all(3),
               decoration: BoxDecoration(
-                color: scheme.surface,
-                borderRadius: BorderRadius.circular(22),
-                border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.55)),
+                borderRadius: BorderRadius.circular(24),
                 boxShadow: [
                   BoxShadow(
-                    color: Colors.black.withValues(alpha: 0.1),
-                    blurRadius: 14,
-                    offset: const Offset(0, 4),
+                    color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.10),
+                    blurRadius: 18,
+                    offset: const Offset(0, 6),
                   ),
                 ],
               ),
-              child: Row(
-                children: [
-                  _navItem(
-                    index: 0,
-                    icon: Icons.pie_chart_outline_rounded,
-                    activeIcon: Icons.pie_chart_rounded,
-                    label: 'Summary',
+              child: ClipRRect(
+                borderRadius: BorderRadius.circular(24),
+                child: BackdropFilter(
+                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
+                  child: Container(
+                    padding: const EdgeInsets.all(4),
+                    decoration: BoxDecoration(
+                      gradient: LinearGradient(
+                        begin: Alignment.topLeft,
+                        end: Alignment.bottomRight,
+                        colors: [
+                          scheme.surface.withValues(alpha: isDark ? 0.72 : 0.82),
+                          scheme.surfaceContainerHighest
+                              .withValues(alpha: isDark ? 0.55 : 0.65),
+                        ],
+                      ),
+                      borderRadius: BorderRadius.circular(24),
+                      border: Border.all(
+                        color: Colors.white
+                            .withValues(alpha: isDark ? 0.14 : 0.7),
+                        width: 1.1,
+                      ),
+                    ),
+                    child: LayoutBuilder(
+                      builder: (context, constraints) {
+                        final count = tabs.length;
+                        final pillW = constraints.maxWidth / count;
+                        final showIndicator = _selectedRemark == null;
+                        return Stack(
+                          alignment: Alignment.centerLeft,
+                          children: [
+                            if (showIndicator)
+                              AnimatedPositioned(
+                                duration: const Duration(milliseconds: 360),
+                                curve: Curves.easeOutBack,
+                                left: activeIndex * pillW,
+                                top: 0,
+                                bottom: 0,
+                                width: pillW,
+                                child: TweenAnimationBuilder<double>(
+                                  key: ValueKey<int>(activeIndex),
+                                  tween: Tween(begin: 0.88, end: 1.0),
+                                  duration: const Duration(milliseconds: 320),
+                                  curve: Curves.elasticOut,
+                                  builder: (_, scale, child) => Transform.scale(
+                                    scaleX: scale,
+                                    scaleY: 1.0 + (1.0 - scale) * 0.45,
+                                    child: child,
+                                  ),
+                                  child: Container(
+                                    decoration: BoxDecoration(
+                                      gradient: LinearGradient(
+                                        begin: Alignment.topCenter,
+                                        end: Alignment.bottomCenter,
+                                        colors: [
+                                          scheme.primaryContainer
+                                              .withValues(alpha: 0.92),
+                                          scheme.primary
+                                              .withValues(alpha: 0.22),
+                                        ],
+                                      ),
+                                      borderRadius: BorderRadius.circular(19),
+                                      border: Border.all(
+                                        color: Colors.white.withValues(
+                                            alpha: isDark ? 0.24 : 0.75),
+                                        width: 1,
+                                      ),
+                                      boxShadow: [
+                                        BoxShadow(
+                                          color: scheme.primary
+                                              .withValues(alpha: 0.18),
+                                          blurRadius: 10,
+                                          offset: const Offset(0, 2),
+                                        ),
+                                      ],
+                                    ),
+                                  ),
+                                ),
+                              ),
+                            Row(
+                              children: [
+                                for (final t in tabs)
+                                  _filterPill(
+                                    t.key,
+                                    t.label,
+                                    t.icon,
+                                    t.activeIcon,
+                                    t.count,
+                                    alert: t.alert,
+                                  ),
+                              ],
+                            ),
+                          ],
+                        );
+                      },
+                    ),
                   ),
-                  _navItem(
-                    index: 1,
-                    icon: Icons.label_outline_rounded,
-                    activeIcon: Icons.label_rounded,
-                    label: 'Untagged',
-                    badge: _untagged.length,
-                  ),
-                  _navItem(
-                    index: 2,
-                    icon: Icons.receipt_long_outlined,
-                    activeIcon: Icons.receipt_long_rounded,
-                    label: 'All',
-                  ),
-                ],
+                ),
               ),
             ),
           ),
           const SizedBox(width: 8),
         ],
-        Material(
-          color: scheme.primary,
-          elevation: 5,
-          shadowColor: scheme.primary.withValues(alpha: 0.35),
-          borderRadius: BorderRadius.circular(22),
-          child: InkWell(
-            borderRadius: BorderRadius.circular(22),
-            onTap: _addManual,
-            child: Padding(
-              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 11),
-              child: Row(
-                mainAxisSize: MainAxisSize.min,
-                children: [
-                  Icon(Icons.add_rounded, color: scheme.onPrimary, size: 18),
-                  const SizedBox(width: 4),
-                  Text(
-                    'Add',
-                    style: TextStyle(
-                      color: scheme.onPrimary,
-                      fontWeight: FontWeight.w700,
-                      fontSize: 13,
-                    ),
-                  ),
-                ],
-              ),
-            ),
-          ),
-        ),
+        _floatingAddButton(),
       ],
     );
   }
 
-  Widget _navItem({
-    required int index,
-    required IconData icon,
-    required IconData activeIcon,
-    required String label,
-    int badge = 0,
-  }) {
+  Widget _floatingAddButton() {
     final scheme = Theme.of(context).colorScheme;
-    final selected = _tab == index;
-    return Expanded(
-      child: GestureDetector(
-        onTap: () => setState(() => _tab = index),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 4, horizontal: 2),
-          decoration: BoxDecoration(
-            color: selected ? scheme.primaryContainer : Colors.transparent,
-            borderRadius: BorderRadius.circular(18),
-          ),
-          child: Column(
+    return Material(
+      color: scheme.primary,
+      elevation: 5,
+      shadowColor: scheme.primary.withValues(alpha: 0.35),
+      borderRadius: BorderRadius.circular(22),
+      child: InkWell(
+        borderRadius: BorderRadius.circular(22),
+        onTap: () {
+          HapticFeedback.vibrate();
+          _addManual();
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+          child: Row(
             mainAxisSize: MainAxisSize.min,
             children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(
-                    selected ? activeIcon : icon,
-                    size: 18,
-                    color: selected
-                        ? scheme.onPrimaryContainer
-                        : scheme.onSurfaceVariant,
-                  ),
-                  if (badge > 0)
-                    Positioned(
-                      right: -11,
-                      top: -4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 4, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: _red,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          badge > 99 ? '99+' : '$badge',
-                          style: const TextStyle(
-                            color: Colors.white,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 1),
+              Icon(Icons.add_rounded, color: scheme.onPrimary, size: 18),
+              const SizedBox(width: 4),
               Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
+                'Add',
                 style: TextStyle(
-                  fontSize: 10,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected
-                      ? scheme.onPrimaryContainer
-                      : scheme.onSurfaceVariant,
+                  color: scheme.onPrimary,
+                  fontWeight: FontWeight.w700,
+                  fontSize: 13.5,
                 ),
               ),
             ],
@@ -813,13 +906,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  // ---------- tabs ----------
-
-  Widget _summaryTab() {
+  Widget _unifiedScreen() {
     final scheme = Theme.of(context).colorScheme;
+
+    // Filter transactions for the unified list
+    final filtered = _all.where((t) {
+      final type = t['type'] as String;
+      final remark = (t['remark'] as String?)?.trim();
+      final hasRemark = remark != null && remark.isNotEmpty;
+      if (_selectedRemark != null && remark != _selectedRemark) return false;
+      switch (_filter) {
+        case 'debit':
+          return type == 'debit';
+        case 'credit':
+          return type == 'credit';
+        case 'untagged':
+          return !hasRemark && type != 'self';
+        default:
+          return true;
+      }
+    }).toList();
+
+    // Group filtered transactions by day
+    final dayItems = <Object>[];
+    String? lastDay;
+    for (final t in filtered) {
+      final d = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
+      final key = DateFormat('yyyyMMdd').format(d);
+      if (key != lastDay) {
+        dayItems.add(DateFormat('EEE, d MMM yyyy').format(d));
+        lastDay = key;
+      }
+      dayItems.add(t);
+    }
+
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
+        controller: _scrollCtrl,
         physics: const AlwaysScrollableScrollPhysics(),
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         children: [
@@ -888,269 +1012,133 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               ),
             ),
           ],
-          const SizedBox(height: 20),
-          _sectionToggle(),
-          const SizedBox(height: 12),
-          GestureDetector(
-            behavior: HitTestBehavior.opaque,
-            onHorizontalDragEnd: (d) {
-              final v = d.primaryVelocity ?? 0;
-              if (v < -250) _setSection(1);
-              if (v > 250) _setSection(0);
-            },
-            child: ConstrainedBox(
-              constraints: const BoxConstraints(minHeight: 240),
-              child: AnimatedSwitcher(
-                duration: const Duration(milliseconds: 280),
-                switchInCurve: Curves.easeOutCubic,
-                switchOutCurve: Curves.easeInCubic,
-                transitionBuilder: (child, anim) {
-                  final incoming = child.key == ValueKey<int>(_section);
-                  final begin = Offset(
-                      incoming ? _slideDir * 0.25 : -_slideDir * 0.25, 0);
-                  return FadeTransition(
-                    opacity: anim,
-                    child: SlideTransition(
-                      position: Tween<Offset>(begin: begin, end: Offset.zero)
-                          .animate(anim),
-                      child: child,
-                    ),
+          if (_byRemark.isNotEmpty) ...[
+            const SizedBox(height: 16),
+            SizedBox(
+              height: 40,
+              child: ListView.separated(
+                scrollDirection: Axis.horizontal,
+                itemCount: _byRemark.length,
+                separatorBuilder: (_, __) => const SizedBox(width: 8),
+                itemBuilder: (_, i) {
+                  final r = _byRemark[i];
+                  final remark = r['remark'] as String;
+                  final selected = _selectedRemark == remark;
+                  return FilterChip(
+                    selected: selected,
+                    showCheckmark: false,
+                    avatar: Icon(_remarkIcon(remark), size: 16),
+                    label: Text('${_cap(remark)} ${_amount(r['total'])}'),
+                    shape: RoundedRectangleBorder(
+                        borderRadius: BorderRadius.circular(14)),
+                    onSelected: (_) {
+                      HapticFeedback.heavyImpact();
+                      setState(() {
+                        _selectedRemark = selected ? null : remark;
+                        if (_selectedRemark != null) _filter = 'all';
+                      });
+                    },
                   );
                 },
-                child: Column(
-                  key: ValueKey<int>(_section),
-                  crossAxisAlignment: CrossAxisAlignment.stretch,
-                  children: _section == 0
-                      ? [
-                          if (_byRemark.isEmpty)
-                            _empty('No tagged spending this month'),
-                          for (final r in _byRemark) _remarkCard(r),
-                        ]
-                      : [
-                          if (_recvList.isEmpty)
-                            _empty('No money received this month'),
-                          for (final r in _recvList) _recvCard(r),
-                        ],
-                ),
               ),
             ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  Widget _sectionToggle() {
-    final scheme = Theme.of(context).colorScheme;
-    Widget item(int i, String label, IconData icon, Color color, double total) {
-      final selected = _section == i;
-      return Expanded(
-        child: GestureDetector(
-          onTap: () => _setSection(i),
-          behavior: HitTestBehavior.opaque,
-          child: AnimatedContainer(
-            duration: const Duration(milliseconds: 250),
-            curve: Curves.easeOut,
-            padding: const EdgeInsets.symmetric(vertical: 10, horizontal: 8),
-            decoration: BoxDecoration(
-              color: selected ? scheme.surface : Colors.transparent,
-              borderRadius: BorderRadius.circular(16),
-              boxShadow: selected
-                  ? [
-                      BoxShadow(
-                        color: Colors.black.withValues(alpha: 0.08),
-                        blurRadius: 8,
-                        offset: const Offset(0, 2),
-                      ),
-                    ]
-                  : null,
-            ),
-            child: Row(
-              mainAxisAlignment: MainAxisAlignment.center,
-              children: [
-                Icon(icon,
-                    size: 18,
-                    color: selected ? color : scheme.onSurfaceVariant),
-                const SizedBox(width: 6),
-                Flexible(
+          ],
+          const SizedBox(height: 10),
+          SizedBox(key: _txnsKey, height: 0),
+          if (dayItems.isEmpty)
+            _empty(_selectedRemark != null
+                ? 'No entries for ${_cap(_selectedRemark!)}'
+                : 'No transactions in this filter')
+          else
+            for (final item in dayItems)
+              if (item is String)
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
                   child: Text(
-                    label,
-                    overflow: TextOverflow.ellipsis,
+                    item,
                     style: TextStyle(
+                      fontSize: 12.5,
                       fontWeight: FontWeight.w700,
-                      color: selected ? color : scheme.onSurfaceVariant,
+                      letterSpacing: 0.4,
+                      color: scheme.onSurfaceVariant,
                     ),
                   ),
-                ),
-                const SizedBox(width: 6),
-                Text(
-                  _money.format(total),
-                  style: TextStyle(
-                    fontSize: 12.5,
-                    fontWeight: FontWeight.w600,
-                    color: selected ? color : scheme.onSurfaceVariant,
-                  ),
-                ),
-              ],
-            ),
-          ),
-        ),
-      );
-    }
-
-    return Container(
-      padding: const EdgeInsets.all(4),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerHighest.withValues(alpha: 0.7),
-        borderRadius: BorderRadius.circular(20),
-      ),
-      child: Row(
-        children: [
-          item(0, 'Spent', Icons.arrow_upward_rounded, _red, _spentTotal),
-          item(1, 'Received', Icons.arrow_downward_rounded, _green, _recvTotal),
+                )
+              else
+                _unifiedTxnCard(item as Rec),
         ],
       ),
     );
   }
 
-  Widget _untaggedTab() {
-    final scheme = Theme.of(context).colorScheme;
-    if (_untagged.isEmpty) {
-      return _emptyCenter('All payments are tagged', Icons.task_alt_rounded);
-    }
-
-    final query = _untaggedQuery.trim().toLowerCase();
-    final filtered = query.isEmpty
-        ? _untagged
-        : _untagged
-            .where((u) => (u['party'] as String).toLowerCase().contains(query))
-            .toList();
-
-    final paidList = filtered
-        .where((u) => (((u['debit'] as num?) ?? 0).toDouble()) > 0)
-        .toList();
-    final recvList = filtered
-        .where((u) => (((u['credit'] as num?) ?? 0).toDouble()) > 0)
-        .toList();
-    final activeList = _untaggedSection == 0 ? paidList : recvList;
-
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: GestureDetector(
-        onHorizontalDragEnd: (d) {
-          final v = d.primaryVelocity ?? 0;
-          if (v < -250 && _untaggedSection == 0) {
-            setState(() => _untaggedSection = 1);
-          } else if (v > 250 && _untaggedSection == 1) {
-            setState(() => _untaggedSection = 0);
-          }
-        },
-        child: ListView(
-          physics: const AlwaysScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 10, 16, 96),
-          children: [
-            TextField(
-              onChanged: (v) => setState(() => _untaggedQuery = v),
-              decoration: InputDecoration(
-                hintText: 'Search ${_untagged.length} untagged payees...',
-                prefixIcon: const Icon(Icons.search_rounded, size: 20),
-                isDense: true,
-                filled: true,
-                fillColor:
-                    scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                border: OutlineInputBorder(
-                  borderRadius: BorderRadius.circular(14),
-                  borderSide: BorderSide.none,
-                ),
-              ),
-            ),
-            const SizedBox(height: 10),
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-                borderRadius: BorderRadius.circular(16),
-              ),
-              child: Row(
-                children: [
-                  _untaggedPill(
-                    index: 0,
-                    label: 'Paid (${paidList.length})',
-                    icon: Icons.arrow_upward_rounded,
-                    activeColor: _red,
-                  ),
-                  _untaggedPill(
-                    index: 1,
-                    label: 'Received (${recvList.length})',
-                    icon: Icons.arrow_downward_rounded,
-                    activeColor: _green,
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 12),
-            if (activeList.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 32),
-                child: Center(
-                  child: Text(
-                    query.isNotEmpty
-                        ? 'No matching payees'
-                        : _untaggedSection == 0
-                            ? 'No untagged paid entries'
-                            : 'No untagged received entries',
-                    style: TextStyle(color: Theme.of(context).hintColor),
-                  ),
-                ),
-              ),
-            for (final u in activeList) _untaggedCard(u),
-          ],
-        ),
-      ),
-    );
-  }
-
-  Widget _untaggedPill({
-    required int index,
-    required String label,
-    required IconData icon,
-    required Color activeColor,
+  Widget _filterPill(
+    String key,
+    String label,
+    IconData icon,
+    IconData activeIcon,
+    int? count, {
+    bool alert = false,
   }) {
     final scheme = Theme.of(context).colorScheme;
-    final selected = _untaggedSection == index;
+    final selected = _filter == key && _selectedRemark == null;
+    final fg = selected
+        ? scheme.onPrimaryContainer
+        : (alert ? _red : scheme.onSurfaceVariant);
     return Expanded(
       child: GestureDetector(
-        onTap: () => setState(() => _untaggedSection = index),
-        child: AnimatedContainer(
-          duration: const Duration(milliseconds: 200),
-          curve: Curves.easeOutCubic,
-          padding: const EdgeInsets.symmetric(vertical: 9, horizontal: 10),
-          decoration: BoxDecoration(
-            color: selected ? scheme.surface : Colors.transparent,
-            borderRadius: BorderRadius.circular(12),
-            boxShadow: selected
-                ? [
-                    BoxShadow(
-                      color: Colors.black.withValues(alpha: 0.06),
-                      blurRadius: 6,
-                      offset: const Offset(0, 2),
-                    ),
-                  ]
-                : null,
-          ),
-          child: Row(
-            mainAxisAlignment: MainAxisAlignment.center,
+        behavior: HitTestBehavior.opaque,
+        onTap: () {
+          HapticFeedback.heavyImpact();
+          setState(() {
+            _filter = key;
+            _selectedRemark = null;
+          });
+        },
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
             children: [
-              Icon(icon,
-                  size: 16,
-                  color: selected ? activeColor : scheme.onSurfaceVariant),
-              const SizedBox(width: 6),
+              Stack(
+                clipBehavior: Clip.none,
+                children: [
+                  Icon(
+                    selected ? activeIcon : icon,
+                    size: 18,
+                    color: fg,
+                  ),
+                  if (count != null && count > 0)
+                    Positioned(
+                      right: -12,
+                      top: -4,
+                      child: Container(
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 4, vertical: 1),
+                        decoration: BoxDecoration(
+                          color: alert ? _red : scheme.primary,
+                          borderRadius: BorderRadius.circular(8),
+                        ),
+                        child: Text(
+                          count > 99 ? '99+' : '$count',
+                          style: TextStyle(
+                            color: alert ? Colors.white : scheme.onPrimary,
+                            fontSize: 9,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                      ),
+                    ),
+                ],
+              ),
+              const SizedBox(height: 1),
               Text(
                 label,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
                 style: TextStyle(
-                  fontSize: 13.5,
+                  fontSize: 10.5,
                   fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: selected ? scheme.onSurface : scheme.onSurfaceVariant,
+                  color: fg,
                 ),
               ),
             ],
@@ -1160,237 +1148,133 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _untaggedCard(Rec u) {
+  Widget _unifiedTxnCard(Rec t) {
     final scheme = Theme.of(context).colorScheme;
-    final party = u['party'] as String;
-    final debit = ((u['debit'] as num?) ?? 0).toDouble();
-    final credit = ((u['credit'] as num?) ?? 0).toDouble();
-    final cnt = (u['cnt'] as int?) ?? 0;
+    final type = t['type'] as String;
+    final isSelf = type == 'self';
+    final debit = type == 'debit';
+    final color = isSelf ? scheme.primary : (debit ? _red : _green);
+    final remark = (t['remark'] as String?)?.trim();
+    final hasRemark = remark != null && remark.isNotEmpty;
+    final party = (t['party'] as String?)?.trim() ?? '';
+    final date = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
+    final dateLabel = (date.hour == 0 && date.minute == 0)
+        ? DateFormat('d MMM yyyy').format(date)
+        : DateFormat('d MMM, h:mm a').format(date);
 
     return Card(
       elevation: 0,
-      margin: const EdgeInsets.only(bottom: 10),
+      margin: const EdgeInsets.only(bottom: 8),
       color: scheme.surfaceContainerLow,
       shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(
+          color: (!hasRemark && !isSelf)
+              ? scheme.primary.withValues(alpha: 0.35)
+              : scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
       ),
       clipBehavior: Clip.antiAlias,
-      child: InkWell(
-        onTap: () => _tag(party),
-        child: Padding(
-          padding: const EdgeInsets.all(14),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  CircleAvatar(
-                    radius: 18,
-                    backgroundColor: scheme.secondaryContainer,
-                    foregroundColor: scheme.onSecondaryContainer,
-                    child: Text(_initial(party),
-                        style: const TextStyle(fontWeight: FontWeight.w700)),
-                  ),
-                  const SizedBox(width: 12),
-                  Expanded(
-                    child: Text(
-                      party,
-                      maxLines: 2,
-                      overflow: TextOverflow.ellipsis,
-                      style: const TextStyle(
-                        fontWeight: FontWeight.w600,
-                        fontSize: 14.5,
-                      ),
-                    ),
-                  ),
-                ],
-              ),
-              const SizedBox(height: 10),
-              Row(
-                children: [
-                  Expanded(
-                    child: Wrap(
-                      spacing: 6,
-                      runSpacing: 6,
-                      crossAxisAlignment: WrapCrossAlignment.center,
-                      children: [
-                        if (debit > 0)
-                          _amountBadge('Paid ${_amount(debit)}', _red),
-                        if (credit > 0)
-                          _amountBadge('Received ${_amount(credit)}', _green),
-                        Text(
-                          '$cnt ${cnt == 1 ? 'txn' : 'txns'}',
-                          style: TextStyle(
-                            fontSize: 12,
-                            color: scheme.onSurfaceVariant,
-                          ),
-                        ),
-                      ],
-                    ),
-                  ),
-                  const SizedBox(width: 8),
-                  FilledButton.tonalIcon(
-                    style: FilledButton.styleFrom(
-                      visualDensity: VisualDensity.compact,
-                      padding: const EdgeInsets.symmetric(
-                          horizontal: 12, vertical: 8),
-                    ),
-                    onPressed: () => _tag(party),
-                    icon: const Icon(Icons.label_outline_rounded, size: 16),
-                    label: const Text('Tag'),
-                  ),
-                ],
-              ),
-            ],
+      child: ListTile(
+        onTap: isSelf
+            ? null
+            : () => _tag(party, initial: hasRemark ? remark : null),
+        onLongPress: () => _confirmDelete(t),
+        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
+        leading: CircleAvatar(
+          backgroundColor: color.withValues(alpha: 0.12),
+          child: Icon(
+            isSelf
+                ? Icons.swap_horiz_rounded
+                : hasRemark
+                    ? _remarkIcon(remark)
+                    : (debit ? Icons.arrow_upward : Icons.arrow_downward),
+            color: color,
+            size: 20,
           ),
         ),
-      ),
-    );
-  }
-
-  Widget _amountBadge(String text, Color color) => Container(
-        padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
-        decoration: BoxDecoration(
-          color: color.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
+        title: isSelf
+            ? const Text(
+                'Self Transfer',
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(fontWeight: FontWeight.w600),
+              )
+            : hasRemark
+                ? Text.rich(
+                    TextSpan(
+                      children: [
+                        TextSpan(
+                          text: _cap(remark),
+                          style: const TextStyle(
+                            fontSize: 15,
+                            fontWeight: FontWeight.w700,
+                          ),
+                        ),
+                        if (party.isNotEmpty)
+                          TextSpan(
+                            text: '  $party',
+                            style: TextStyle(
+                              fontSize: 11.5,
+                              fontWeight: FontWeight.w400,
+                              color: scheme.onSurfaceVariant,
+                            ),
+                          ),
+                      ],
+                    ),
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                  )
+                : Text(
+                    party.isNotEmpty ? party : 'Unknown',
+                    maxLines: 1,
+                    overflow: TextOverflow.ellipsis,
+                    style: const TextStyle(
+                      fontSize: 14.5,
+                      fontWeight: FontWeight.w600,
+                    ),
+                  ),
+        subtitle: Row(
+          children: [
+            Flexible(
+              child: Text(
+                isSelf && party.isNotEmpty ? '$party · $dateLabel' : dateLabel,
+                maxLines: 1,
+                overflow: TextOverflow.ellipsis,
+                style: TextStyle(
+                  fontSize: 12,
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+            ),
+            if (!hasRemark && !isSelf) ...[
+              const SizedBox(width: 6),
+              Container(
+                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
+                decoration: BoxDecoration(
+                  color: scheme.primaryContainer.withValues(alpha: 0.7),
+                  borderRadius: BorderRadius.circular(6),
+                ),
+                child: Text(
+                  'Tap to tag',
+                  style: TextStyle(
+                    fontSize: 10,
+                    fontWeight: FontWeight.w600,
+                    color: scheme.onPrimaryContainer,
+                  ),
+                ),
+              ),
+            ],
+          ],
         ),
-        child: Text(
-          text,
+        trailing: Text(
+          '${isSelf ? '' : (debit ? '-' : '+')}${_amount(t['amount'])}',
           style: TextStyle(
-            fontSize: 12.5,
+            fontSize: 15,
             fontWeight: FontWeight.w700,
             color: color,
           ),
         ),
-      );
-
-  Widget _allTab() {
-    final scheme = Theme.of(context).colorScheme;
-    if (_all.isEmpty) {
-      return Center(
-        child: Padding(
-          padding: const EdgeInsets.all(24),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                padding: const EdgeInsets.all(20),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerHighest,
-                  shape: BoxShape.circle,
-                ),
-                child: Icon(Icons.receipt_long_outlined,
-                    size: 40, color: Theme.of(context).hintColor),
-              ),
-              const SizedBox(height: 16),
-              Text('No transactions this month',
-                  style: TextStyle(
-                      fontSize: 16, color: Theme.of(context).hintColor)),
-              const SizedBox(height: 16),
-              FilledButton.tonalIcon(
-                onPressed: _importPdf,
-                icon: const Icon(Icons.picture_as_pdf_outlined, size: 18),
-                label: const Text('Import Statement PDF'),
-              ),
-            ],
-          ),
-        ),
-      );
-    }
-
-    // Group by day: insert a date header whenever the day changes.
-    final items = <Object>[];
-    String? lastDay;
-    for (final t in _all) {
-      final d = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
-      final key = DateFormat('yyyyMMdd').format(d);
-      if (key != lastDay) {
-        items.add(DateFormat('EEE, d MMM yyyy').format(d));
-        lastDay = key;
-      }
-      items.add(t);
-    }
-
-    return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView.builder(
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 4, 16, 96),
-        itemCount: items.length,
-        itemBuilder: (_, i) {
-          final item = items[i];
-          if (item is String) {
-            return Padding(
-              padding: const EdgeInsets.fromLTRB(4, 16, 4, 6),
-              child: Text(
-                item,
-                style: TextStyle(
-                  fontSize: 12.5,
-                  fontWeight: FontWeight.w700,
-                  letterSpacing: 0.4,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            );
-          }
-          final t = item as Rec;
-          final type = t['type'] as String;
-          final isSelf = type == 'self';
-          final debit = type == 'debit';
-          final color = isSelf ? scheme.primary : (debit ? _red : _green);
-          final remark = t['remark'] as String?;
-          final date = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
-          final dateLabel = (date.hour == 0 && date.minute == 0)
-              ? DateFormat('d MMM yyyy').format(date)
-              : DateFormat('d MMM, h:mm a').format(date);
-          return Card(
-            elevation: 0,
-            margin: const EdgeInsets.only(bottom: 8),
-            color: scheme.surfaceContainerLow,
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(16),
-              side: BorderSide(
-                  color: scheme.outlineVariant.withValues(alpha: 0.4)),
-            ),
-            clipBehavior: Clip.antiAlias,
-            child: ListTile(
-              onTap: isSelf
-                  ? null
-                  : () => _tag(t['party'] as String, initial: remark),
-              onLongPress: () => _confirmDelete(t),
-              contentPadding:
-                  const EdgeInsets.symmetric(horizontal: 14, vertical: 2),
-              leading: CircleAvatar(
-                backgroundColor: color.withValues(alpha: 0.12),
-                child: Icon(
-                    isSelf
-                        ? Icons.swap_horiz_rounded
-                        : remark != null
-                            ? _remarkIcon(remark)
-                            : (debit
-                                ? Icons.arrow_upward
-                                : Icons.arrow_downward),
-                    color: color,
-                    size: 20),
-              ),
-              title: Text(
-                  isSelf
-                      ? 'Self Transfer'
-                      : (remark != null ? _cap(remark) : t['party'] as String),
-                  maxLines: 1,
-                  overflow: TextOverflow.ellipsis,
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-              subtitle: Text('${t['party']} · $dateLabel',
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              trailing: Text(
-                '${isSelf ? '' : (debit ? '-' : '+')}${_amount(t['amount'])}',
-                style: TextStyle(
-                    fontSize: 15, fontWeight: FontWeight.w700, color: color),
-              ),
-            ),
-          );
-        },
       ),
     );
   }
@@ -1604,120 +1488,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _remarkCard(Rec r) {
-    final scheme = Theme.of(context).colorScheme;
-    final remark = r['remark'] as String;
-    final stores = _stores[remark] ?? const <Rec>[];
-    final total = ((r['total'] as num?) ?? 0).toDouble();
-    final share = _spentTotal > 0 ? (total / _spentTotal).clamp(0.0, 1.0) : 0.0;
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 10),
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ExpansionTile(
-        shape: const Border(),
-        collapsedShape: const Border(),
-        tilePadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: CircleAvatar(
-          backgroundColor: scheme.primaryContainer,
-          foregroundColor: scheme.onPrimaryContainer,
-          child: Icon(_remarkIcon(remark), size: 20),
-        ),
-        title: Row(
-          children: [
-            Expanded(
-              child: Text(_cap(remark),
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-            ),
-            Text(_amount(r['total']),
-                style: TextStyle(
-                    fontWeight: FontWeight.w800, fontSize: 15, color: _red)),
-          ],
-        ),
-        subtitle: Padding(
-          padding: const EdgeInsets.only(top: 4),
-          child: Text(
-              '${r['cnt']} payments · ${stores.length} ${stores.length == 1 ? 'place' : 'places'} · ${(share * 100).toStringAsFixed(0)}%',
-              style: TextStyle(fontSize: 12.5, color: scheme.onSurfaceVariant)),
-        ),
-        children: [
-          for (final s in stores)
-            ListTile(
-              dense: true,
-              contentPadding: const EdgeInsets.fromLTRB(22, 0, 18, 0),
-              leading: Icon(Icons.storefront_outlined,
-                  size: 18, color: scheme.onSurfaceVariant),
-              title: Text(s['party'] as String,
-                  maxLines: 1, overflow: TextOverflow.ellipsis),
-              subtitle: Text('${s['cnt']} payments'),
-              trailing: Text(_amount(s['total']),
-                  style: const TextStyle(fontWeight: FontWeight.w600)),
-              onTap: () => _tag(s['party'] as String, initial: remark),
-            ),
-          const SizedBox(height: 6),
-        ],
-      ),
-    );
-  }
-
-  Widget _recvCard(Rec r) {
-    final scheme = Theme.of(context).colorScheme;
-    final name = r['name'] as String;
-    final parties = ((r['parties'] as String?) ?? '').split(',');
-    final showParties = parties.length > 1 || parties.first != name;
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 10),
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(18),
-        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.5)),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: CircleAvatar(
-          backgroundColor: _green.withValues(alpha: 0.12),
-          foregroundColor: _green,
-          child: Text(_initial(name),
-              style: const TextStyle(fontWeight: FontWeight.w700)),
-        ),
-        title: Text(_cap(name),
-            style: const TextStyle(fontWeight: FontWeight.w600)),
-        subtitle: Text(
-            '${r['cnt']} times${showParties ? ' · ${parties.join(', ')}' : ''}',
-            maxLines: 1,
-            overflow: TextOverflow.ellipsis),
-        trailing: Text(_amount(r['total']),
-            style: TextStyle(
-                fontSize: 15, fontWeight: FontWeight.w800, color: _green)),
-        onTap: parties.length == 1
-            ? () => _tag(parties.first,
-                initial: parties.first != name ? name : null)
-            : null,
-      ),
-    );
-  }
-
   Widget _empty(String t) => Padding(
         padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
         child: Text(t, style: TextStyle(color: Theme.of(context).hintColor)),
-      );
-
-  Widget _emptyCenter(String t, IconData icon) => Center(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            Icon(icon, size: 48, color: Theme.of(context).hintColor),
-            const SizedBox(height: 12),
-            Text(t, style: TextStyle(color: Theme.of(context).hintColor)),
-          ],
-        ),
       );
 }
 
@@ -2089,6 +1862,152 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
               fontSize: 15, fontWeight: FontWeight.w700, color: color),
         ),
       ),
+    );
+  }
+}
+
+class _HomeSkeleton extends StatefulWidget {
+  const _HomeSkeleton();
+
+  @override
+  State<_HomeSkeleton> createState() => _HomeSkeletonState();
+}
+
+class _HomeSkeletonState extends State<_HomeSkeleton>
+    with SingleTickerProviderStateMixin {
+  late final AnimationController _ctrl;
+  late final Animation<double> _pulse;
+
+  @override
+  void initState() {
+    super.initState();
+    _ctrl = AnimationController(
+      vsync: this,
+      duration: const Duration(milliseconds: 900),
+    )..repeat(reverse: true);
+    _pulse = CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut);
+  }
+
+  @override
+  void dispose() {
+    _ctrl.dispose();
+    super.dispose();
+  }
+
+  Widget _box(Color color, double width, double height, {double radius = 8}) {
+    return Container(
+      width: width,
+      height: height,
+      decoration: BoxDecoration(
+        color: color,
+        borderRadius: BorderRadius.circular(radius),
+      ),
+    );
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return AnimatedBuilder(
+      animation: _pulse,
+      builder: (context, _) {
+        final base = Color.lerp(
+          scheme.surfaceContainerHighest.withValues(alpha: 0.55),
+          scheme.surfaceContainerHighest.withValues(alpha: 0.9),
+          _pulse.value,
+        )!;
+        final heroTint = Color.lerp(
+          scheme.primary.withValues(alpha: 0.16),
+          scheme.primary.withValues(alpha: 0.28),
+          _pulse.value,
+        )!;
+        final heroChip = Colors.white.withValues(alpha: 0.28);
+
+        return ListView(
+          physics: const NeverScrollableScrollPhysics(),
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
+          children: [
+            // Hero card skeleton matching _heroCard()
+            Container(
+              padding: const EdgeInsets.all(14),
+              decoration: BoxDecoration(
+                color: heroTint,
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Row(
+                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
+                    children: [
+                      _box(heroChip, 104, 14, radius: 6),
+                      _box(heroChip, 92, 24, radius: 8),
+                    ],
+                  ),
+                  const SizedBox(height: 14),
+                  Row(
+                    children: [
+                      Expanded(child: _box(heroChip, double.infinity, 54, radius: 14)),
+                      const SizedBox(width: 8),
+                      Expanded(child: _box(heroChip, double.infinity, 54, radius: 14)),
+                    ],
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            // Section toggle skeleton matching _sectionToggle()
+            Container(
+              padding: const EdgeInsets.all(4),
+              decoration: BoxDecoration(
+                color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
+                borderRadius: BorderRadius.circular(20),
+              ),
+              child: Row(
+                children: [
+                  Expanded(child: _box(base, double.infinity, 40, radius: 16)),
+                  const SizedBox(width: 6),
+                  Expanded(
+                    child: Center(child: _box(base, 96, 16, radius: 8)),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 14),
+            // Remark category list skeletons
+            for (var i = 0; i < 5; i++) ...[
+              Container(
+                margin: const EdgeInsets.only(bottom: 10),
+                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+                decoration: BoxDecoration(
+                  color: scheme.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(18),
+                  border: Border.all(
+                    color: scheme.outlineVariant.withValues(alpha: 0.35),
+                  ),
+                ),
+                child: Row(
+                  children: [
+                    _box(base, 40, 40, radius: 20),
+                    const SizedBox(width: 12),
+                    Expanded(
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          _box(base, i.isEven ? 110 : 88, 14, radius: 6),
+                          const SizedBox(height: 6),
+                          _box(base, 64, 11, radius: 5),
+                        ],
+                      ),
+                    ),
+                    _box(base, 62, 16, radius: 6),
+                  ],
+                ),
+              ),
+            ],
+          ],
+        );
+      },
     );
   }
 }

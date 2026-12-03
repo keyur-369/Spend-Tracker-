@@ -2,6 +2,7 @@ import 'dart:async';
 
 import 'package:flutter/material.dart';
 
+import 'db.dart';
 import 'home_screen.dart';
 
 /// Animated splash screen shown on app launch before navigating to [HomeScreen].
@@ -27,9 +28,11 @@ class _SplashScreenState extends State<SplashScreen>
   void initState() {
     super.initState();
 
+    unawaited(DB.db);
+
     _controller = AnimationController(
       vsync: this,
-      duration: const Duration(milliseconds: 1200),
+      duration: const Duration(milliseconds: 650),
     );
 
     _logoScale = Tween<double>(begin: 0.6, end: 1.0).animate(
@@ -78,7 +81,7 @@ class _SplashScreenState extends State<SplashScreen>
     );
 
     _controller.forward();
-    _navTimer = Timer(const Duration(milliseconds: 1800), _goHome);
+    _navTimer = Timer(const Duration(milliseconds: 750), _goHome);
   }
 
   void _goHome() {
@@ -141,8 +144,9 @@ class _SplashScreenState extends State<SplashScreen>
                       child: Container(
                         width: 88,
                         height: 88,
+                        padding: const EdgeInsets.all(8),
                         decoration: BoxDecoration(
-                          color: scheme.primaryContainer,
+                          color: Colors.white,
                           borderRadius: BorderRadius.circular(24),
                           boxShadow: [
                             BoxShadow(
@@ -152,10 +156,12 @@ class _SplashScreenState extends State<SplashScreen>
                             ),
                           ],
                         ),
-                        child: Icon(
-                          Icons.currency_rupee_rounded,
-                          size: 44,
-                          color: scheme.onPrimaryContainer,
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(18),
+                          child: Image.asset(
+                            'assets/logo.png',
+                            fit: BoxFit.contain,
+                          ),
                         ),
                       ),
                     ),

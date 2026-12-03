@@ -10,7 +10,7 @@ class MainActivity : FlutterActivity() {
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "spend_tracker/flavor")
             .setMethodCallHandler { call, result ->
                 if (call.method == "getFlavor") {
-                    result.success(BuildConfig.FLAVOR)
+                    result.success("")
                 } else {
                     result.notImplemented()
                 }

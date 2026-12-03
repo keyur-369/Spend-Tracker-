@@ -35,16 +35,6 @@ android {
         buildConfig = true
     }
 
-    flavorDimensions += "mode"
-    productFlavors {
-        create("full") {
-            dimension = "mode"
-        }
-        create("lite") {
-            dimension = "mode"
-        }
-    }
-
     signingConfigs {
         create("release") {
             keyAlias = keystoreProperties.getProperty("keyAlias")
