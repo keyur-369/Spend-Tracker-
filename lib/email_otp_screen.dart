@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'email_otp_service.dart';
 import 'firebase_sync.dart';
 import 'home_screen.dart';
+import 'messages.dart';
 
 class EmailOtpScreen extends StatefulWidget {
   const EmailOtpScreen({
@@ -14,31 +15,35 @@ class EmailOtpScreen extends StatefulWidget {
     required this.name,
     required this.email,
     required this.password,
-    required this.initialOtp,
+    required this.initialOtpHash,
   });
 
   final String name;
   final String email;
   final String password;
-  final String initialOtp;
+  final String initialOtpHash;
 
   @override
   State<EmailOtpScreen> createState() => _EmailOtpScreenState();
 }
 
 class _EmailOtpScreenState extends State<EmailOtpScreen> {
+  static const int _maxAttempts = 5;
+  static const int _cooldownSeconds = 60;
+
   final _otpCtrl = TextEditingController();
-  late String _expectedOtp;
+  String? _expectedOtpHash;
   late DateTime _expiresAt;
+  int _wrongAttempts = 0;
   Timer? _cooldownTimer;
-  int _resendCooldown = 30;
+  int _resendCooldown = _cooldownSeconds;
   bool _busy = false;
   String? _error;
 
   @override
   void initState() {
     super.initState();
-    _expectedOtp = widget.initialOtp;
+    _expectedOtpHash = widget.initialOtpHash;
     _expiresAt = DateTime.now().add(const Duration(minutes: 5));
     _startCooldown();
   }
@@ -52,7 +57,7 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
 
   void _startCooldown() {
     _cooldownTimer?.cancel();
-    setState(() => _resendCooldown = 30);
+    setState(() => _resendCooldown = _cooldownSeconds);
     _cooldownTimer = Timer.periodic(const Duration(seconds: 1), (t) {
       if (!mounted) return;
       if (_resendCooldown <= 1) {
@@ -67,15 +72,32 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
   Future<void> _verifyAndCreate(String code) async {
     if (_busy) return;
     if (code.length < 6) {
-      setState(() => _error = 'Enter the 6-digit OTP.');
+      setState(() => _error = AppMessages.otpEnter6Digits);
+      return;
+    }
+    if (_expectedOtpHash == null) {
+      setState(() => _error = AppMessages.otpTooManyWrong);
       return;
     }
     if (DateTime.now().isAfter(_expiresAt)) {
-      setState(() => _error = 'OTP expired. Tap Resend OTP.');
+      _expectedOtpHash = null;
+      setState(() => _error = AppMessages.otpExpired);
       return;
     }
-    if (code != _expectedOtp) {
-      setState(() => _error = 'Incorrect OTP. Please try again.');
+
+    final enteredHash = EmailOtpService.hashOtp(code);
+    if (enteredHash != _expectedOtpHash) {
+      _wrongAttempts++;
+      _otpCtrl.clear();
+      if (_wrongAttempts >= _maxAttempts) {
+        _expectedOtpHash = null;
+        setState(() => _error = AppMessages.otpTooManyWrong);
+      } else {
+        setState(
+          () => _error =
+              AppMessages.otpWrongWithRemaining(_maxAttempts - _wrongAttempts),
+        );
+      }
       return;
     }
 
@@ -100,14 +122,14 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.message ?? 'Could not create account';
+          _error = AppMessages.authError(e);
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Could not create account. Please try again.';
+          _error = AppMessages.otpVerifyGenericError;
         });
       }
     }
@@ -120,25 +142,31 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
       _error = null;
     });
     try {
-      final newOtp = EmailOtpService.generateOtp();
-      await EmailOtpService.sendOtp(
+      final newHash = await EmailOtpService.sendOtpAndReturnHash(
         toEmail: widget.email,
-        otp: newOtp,
         toName: widget.name,
       );
       if (!mounted) return;
       setState(() {
-        _expectedOtp = newOtp;
+        _expectedOtpHash = newHash;
+        _wrongAttempts = 0;
         _expiresAt = DateTime.now().add(const Duration(minutes: 5));
         _busy = false;
       });
       _otpCtrl.clear();
       _startCooldown();
-    } catch (e) {
+    } on EmailOtpException catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = '$e';
+          _error = e.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = AppMessages.otpSendFailed;
         });
       }
     }
@@ -203,7 +231,7 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
                   TextField(
                     controller: _otpCtrl,
                     autofocus: true,
-                    enabled: !_busy,
+                    enabled: !_busy && _expectedOtpHash != null,
                     keyboardType: TextInputType.number,
                     textAlign: TextAlign.center,
                     maxLength: 6,

@@ -3,6 +3,7 @@ import 'package:flutter/material.dart';
 
 import 'firebase_sync.dart';
 import 'home_screen.dart';
+import 'messages.dart';
 import 'register_screen.dart';
 
 class LoginScreen extends StatefulWidget {
@@ -50,14 +51,14 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.message ?? 'Google sign-in failed';
+          _error = AppMessages.authError(e);
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Google sign-in failed. Check SHA-1 & google-services.json.';
+          _error = 'Google sign-in failed. Check your connection and try again.';
         });
       }
     }
@@ -82,14 +83,14 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.message ?? 'Authentication failed';
+          _error = AppMessages.authError(e);
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Could not sign in. Please try again.';
+          _error = AppMessages.authError(Exception('unknown'));
         });
       }
     }
@@ -268,7 +269,7 @@ class _LoginScreenState extends State<LoginScreen> {
                           ),
                         ),
                       ),
-                      SizedBox(height: 10),
+                      const SizedBox(height: 10),
                       if (_error != null) _buildError(scheme),
                       const SizedBox(height: 24),
                       SizedBox(

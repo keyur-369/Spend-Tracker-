@@ -1,7 +1,9 @@
 import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 
 import 'db.dart';
+import 'messages.dart';
 
 const _widgetProvider = 'com.example.spend_tracker.SpendWidgetProvider';
 const _miniWidgetProvider =
@@ -35,7 +37,23 @@ String _capRemark(String s) {
 /// saves them to HomeWidget storage, and triggers an Android widget refresh.
 Future<void> updateHomeWidget() async {
   try {
+    final prefs = await SharedPreferences.getInstance();
+    final hideAmounts = prefs.getBool('app_lock_hide_widget_amounts') ?? false;
     final now = DateTime.now();
+    final monthLabel = DateFormat('MMM yyyy').format(now);
+
+    if (hideAmounts) {
+      await Future.wait([
+        HomeWidget.saveWidgetData<String>('spent', '₹ ••••'),
+        HomeWidget.saveWidgetData<String>('received', '₹ ••••'),
+        HomeWidget.saveWidgetData<String>(
+            'top_remark', AppMessages.lockWidgetHiddenRemark),
+        HomeWidget.saveWidgetData<String>('month_label', monthLabel),
+      ]);
+      await _refreshAllWidgetProviders();
+      return;
+    }
+
     final from = DateTime(now.year, now.month).millisecondsSinceEpoch;
     final to = DateTime(now.year, now.month + 1).millisecondsSinceEpoch;
 
@@ -55,8 +73,6 @@ Future<void> updateHomeWidget() async {
       }
     }
 
-    final monthLabel = DateFormat('MMM yyyy').format(now);
-
     await Future.wait([
       HomeWidget.saveWidgetData<String>('spent', spent),
       HomeWidget.saveWidgetData<String>('received', received),
@@ -64,7 +80,27 @@ Future<void> updateHomeWidget() async {
       HomeWidget.saveWidgetData<String>('month_label', monthLabel),
     ]);
 
+    await _refreshAllWidgetProviders();
+  } catch (_) {
+    // Ignore errors in unsupported environments or tests.
+  }
+}
+
+/// Clears saved widget data on sign-out so the next user sees nothing
+/// from the previous account.
+Future<void> clearHomeWidget() async {
+  try {
     await Future.wait([
+      HomeWidget.saveWidgetData<String>('spent', ''),
+      HomeWidget.saveWidgetData<String>('received', ''),
+      HomeWidget.saveWidgetData<String>('top_remark', ''),
+      HomeWidget.saveWidgetData<String>('month_label', ''),
+    ]);
+    await _refreshAllWidgetProviders();
+  } catch (_) {}
+}
+
+Future<void> _refreshAllWidgetProviders() => Future.wait([
       HomeWidget.updateWidget(qualifiedAndroidName: _widgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _miniWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _displayWidgetProvider),
@@ -77,7 +113,3 @@ Future<void> updateHomeWidget() async {
       HomeWidget.updateWidget(
           qualifiedAndroidName: _liquidReceivedWidgetProvider),
     ]);
-  } catch (_) {
-    // Ignore errors in unsupported environments or tests.
-  }
-}

@@ -2,7 +2,18 @@ import 'package:file_picker/file_picker.dart';
 import 'package:intl/intl.dart';
 import 'package:syncfusion_flutter_pdf/pdf.dart';
 
+import 'app_lock_service.dart';
+
 import 'db.dart';
+import 'messages.dart';
+
+class PdfImportException implements Exception {
+  const PdfImportException(this.message);
+  final String message;
+
+  @override
+  String toString() => message;
+}
 
 final _dateStart = RegExp(
   r'^(?:(\d{1,2}[/-]\d{1,2}[/-]\d{2,4})|(\d{1,2}[\s-][A-Za-z]{3}[\s-]\d{2,4})|(\d{4}-\d{2}-\d{2}))\b',
@@ -67,8 +78,11 @@ class PdfImportResult {
 /// password-protected PDFs with retry on wrong password), parses transactions,
 /// and inserts them into [DB].
 Future<PdfImportResult> importStatementPdf({
-  required Future<String?> Function({bool wrongPassword}) askPassword,
+  required Future<String?> Function({bool wrongPassword, int wrongAttempts})
+      askPassword,
+  void Function(bool parsing)? onParsingStateChanged,
 }) async {
+  AppLockService.skipNextLock = true;
   final files = await FilePicker.pickFiles(
     type: FileType.custom,
     allowedExtensions: ['pdf'],
@@ -86,23 +100,26 @@ Future<PdfImportResult> importStatementPdf({
 
   final file = files.single;
   final bytes = await file.readAsBytes();
-  if (bytes.isEmpty) {
-    return const PdfImportResult(
-      parsed: 0,
-      added: 0,
-      mergedSelf: 0,
-      skippedDuplicates: 0,
-      latestDateMs: null,
-    );
+  if (bytes.isEmpty ||
+      !String.fromCharCodes(bytes.take(1024)).contains('%PDF')) {
+    throw const PdfImportException(AppMessages.pdfCorrupted);
   }
 
   PdfDocument? doc;
   try {
     doc = PdfDocument(inputBytes: bytes);
-  } catch (_) {
+  } catch (e) {
+    final msg = e.toString().toLowerCase();
+    if (!msg.contains('password') && !msg.contains('encrypt')) {
+      throw const PdfImportException(AppMessages.pdfCorrupted);
+    }
     var wrongPassword = false;
+    var wrongAttempts = 0;
     while (doc == null) {
-      final password = await askPassword(wrongPassword: wrongPassword);
+      final password = await askPassword(
+        wrongPassword: wrongPassword,
+        wrongAttempts: wrongAttempts,
+      );
       if (password == null) {
         return const PdfImportResult(
           parsed: 0,
@@ -117,79 +134,90 @@ Future<PdfImportResult> importStatementPdf({
         doc = PdfDocument(inputBytes: bytes, password: password);
       } catch (_) {
         wrongPassword = true;
+        wrongAttempts++;
       }
     }
   }
 
-  final buffer = StringBuffer();
+  onParsingStateChanged?.call(true);
   try {
-    final extractor = PdfTextExtractor(doc);
-    for (var i = 0; i < doc.pages.count; i++) {
-      buffer.writeln(extractor.extractText(startPageIndex: i, endPageIndex: i));
+    final buffer = StringBuffer();
+    try {
+      final extractor = PdfTextExtractor(doc);
+      for (var i = 0; i < doc.pages.count; i++) {
+        buffer
+            .writeln(extractor.extractText(startPageIndex: i, endPageIndex: i));
+      }
+    } finally {
+      doc.dispose();
     }
-  } finally {
-    doc.dispose();
-  }
 
-  final rawText = buffer.toString();
-  final meta = extractStatementMeta(rawText, fileName: file.name);
-  final parsed = parseStatementDetails(rawText, bankLabel: meta.bankName);
+    final rawText = buffer.toString();
+    final meta = extractStatementMeta(rawText, fileName: file.name);
+    final parsed = parseStatementDetails(rawText, bankLabel: meta.bankName);
 
-  int? latest;
-  double? firstOpening;
-  double? lastClosing;
-  var added = 0;
-  var mergedSelf = 0;
-  var linked = 0;
-  var skippedDuplicates = 0;
+    int? latest;
+    double? firstOpening;
+    double? lastClosing;
+    var added = 0;
+    var mergedSelf = 0;
+    var linked = 0;
+    var skippedDuplicates = 0;
 
-  for (final item in parsed.rows) {
-    final rec = Map<String, Object?>.from(item.record)
-      ..['account_key'] = meta.accountKey;
-    final status = await DB.insertFromPdf(rec, bankLabel: meta.bankName);
-    switch (status) {
-      case PdfTxnStatus.added:
-        added++;
-      case PdfTxnStatus.mergedSelf:
-        mergedSelf++;
-      case PdfTxnStatus.linked:
-        linked++;
-      case PdfTxnStatus.duplicate:
-        skippedDuplicates++;
+    for (final item in parsed.rows) {
+      final rec = Map<String, Object?>.from(item.record)
+        ..['account_key'] = meta.accountKey;
+      final status = await DB.insertFromPdf(rec, bankLabel: meta.bankName);
+      switch (status) {
+        case PdfTxnStatus.added:
+          added++;
+        case PdfTxnStatus.mergedSelf:
+          mergedSelf++;
+        case PdfTxnStatus.linked:
+          linked++;
+        case PdfTxnStatus.duplicate:
+          skippedDuplicates++;
+      }
+      final d = item.record['date'] as int;
+      if (latest == null || d > latest) latest = d;
+      if (firstOpening == null && item.balance != null) {
+        final amt = item.record['amount'] as double;
+        final type = item.record['type'] as String;
+        firstOpening =
+            type == 'credit' ? item.balance! - amt : item.balance! + amt;
+      }
+      if (item.balance != null) {
+        lastClosing = item.balance;
+      }
     }
-    final d = item.record['date'] as int;
-    if (latest == null || d > latest) latest = d;
-    if (firstOpening == null && item.balance != null) {
-      final amt = item.record['amount'] as double;
-      final type = item.record['type'] as String;
-      firstOpening =
-          type == 'credit' ? item.balance! - amt : item.balance! + amt;
-    }
-    if (item.balance != null) {
-      lastClosing = item.balance;
-    }
-  }
 
-  if (latest != null && firstOpening != null && lastClosing != null) {
-    final dt = DateTime.fromMillisecondsSinceEpoch(latest);
-    final monthKey = DateTime(dt.year, dt.month).millisecondsSinceEpoch;
-    await DB.saveBankBalance(
-      accountKey: meta.accountKey,
-      month: monthKey,
-      bankName: meta.bankName,
-      opening: firstOpening,
-      closing: lastClosing,
+    if (latest != null && firstOpening != null && lastClosing != null) {
+      final dt = DateTime.fromMillisecondsSinceEpoch(latest);
+      final monthKey = DateTime(dt.year, dt.month).millisecondsSinceEpoch;
+      await DB.saveBankBalance(
+        accountKey: meta.accountKey,
+        month: monthKey,
+        bankName: meta.bankName,
+        opening: firstOpening,
+        closing: lastClosing,
+      );
+    }
+
+    return PdfImportResult(
+      parsed: parsed.rows.length,
+      added: added,
+      mergedSelf: mergedSelf,
+      linked: linked,
+      skippedDuplicates: skippedDuplicates,
+      latestDateMs: latest,
     );
+  } on PdfImportException {
+    rethrow;
+  } catch (_) {
+    throw const PdfImportException(AppMessages.pdfCorrupted);
+  } finally {
+    onParsingStateChanged?.call(false);
   }
-
-  return PdfImportResult(
-    parsed: parsed.rows.length,
-    added: added,
-    mergedSelf: mergedSelf,
-    linked: linked,
-    skippedDuplicates: skippedDuplicates,
-    latestDateMs: latest,
-  );
 }
 
 class StatementMeta {

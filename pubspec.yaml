@@ -21,7 +21,17 @@ dependencies:
   firebase_core: ^3.15.2
   firebase_auth: ^5.7.0
   cloud_firestore: ^5.6.12
+  firebase_app_check: ^0.3.2+10
   google_sign_in: ^6.3.0
+  crypto: ^3.0.6
+  pdf: ^3.12.0
+  printing: ^5.14.3
+  local_auth: ^3.0.2
+  flutter_secure_storage: ^11.2.0
+  shared_preferences: ^2.5.6
+
+dependency_overrides:
+  xml: ^7.0.1
 
 dev_dependencies:
   flutter_test:
@@ -32,3 +42,5 @@ flutter:
   uses-material-design: true
   assets:
     - assets/logo.png
+    - assets/fonts/NotoSans-Regular.ttf
+    - assets/fonts/NotoSans-Bold.ttf

@@ -5,6 +5,7 @@ import 'email_otp_screen.dart';
 import 'email_otp_service.dart';
 import 'firebase_sync.dart';
 import 'home_screen.dart';
+import 'messages.dart';
 
 class RegisterScreen extends StatefulWidget {
   const RegisterScreen({super.key});
@@ -57,14 +58,14 @@ class _RegisterScreenState extends State<RegisterScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = e.message ?? 'Google sign-in failed';
+          _error = AppMessages.authError(e);
         });
       }
     } catch (_) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Google sign-in failed. Check SHA-1 & google-services.json.';
+          _error = 'Google sign-in failed. Check your connection and try again.';
         });
       }
     }
@@ -94,10 +95,8 @@ class _RegisterScreenState extends State<RegisterScreen> {
       _error = null;
     });
     try {
-      final otp = EmailOtpService.generateOtp();
-      await EmailOtpService.sendOtp(
+      final otpHash = await EmailOtpService.sendOtpAndReturnHash(
         toEmail: email,
-        otp: otp,
         toName: name,
       );
       if (!mounted) return;
@@ -108,15 +107,22 @@ class _RegisterScreenState extends State<RegisterScreen> {
             name: name,
             email: email,
             password: pass,
-            initialOtp: otp,
+            initialOtpHash: otpHash,
           ),
         ),
       );
-    } catch (e) {
+    } on EmailOtpException catch (e) {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = '$e';
+          _error = e.message;
+        });
+      }
+    } catch (_) {
+      if (mounted) {
+        setState(() {
+          _busy = false;
+          _error = AppMessages.otpSendFailed;
         });
       }
     }

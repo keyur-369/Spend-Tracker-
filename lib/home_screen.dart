@@ -7,10 +7,14 @@ import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:quick_actions/quick_actions.dart';
 
+import 'app_lock_service.dart';
 import 'db.dart';
 import 'firebase_sync.dart';
 import 'login_screen.dart';
+import 'messages.dart';
+import 'month_report.dart';
 import 'pdf_importer.dart';
+import 'settings_screen.dart';
 import 'sms_parser.dart';
 import 'widget_sync.dart';
 // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
@@ -88,11 +92,91 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     // _init();
   }
 
-  Future<void> _syncCloud() async {
+  bool _syncing = false;
+
+  Future<void> _syncCloud({bool manual = false}) async {
+    if (_syncing) return;
+    if (mounted) setState(() => _syncing = true);
     try {
-      await CloudSync.syncAll();
-      if (mounted) await _load();
-    } catch (_) {}
+      final res = await CloudSync.syncAll();
+      if (!mounted) return;
+      await _load();
+      if (!mounted) return;
+      if (!res.ok) {
+        _showSnack(
+          res.isOffline ? AppMessages.syncOffline : AppMessages.syncFailed,
+          actionLabel: res.isOffline ? null : 'Retry',
+          onAction: res.isOffline ? null : () => _syncCloud(manual: true),
+        );
+      } else if (manual) {
+        _showSnack(AppMessages.syncSuccess);
+      }
+    } catch (_) {
+      if (mounted) {
+        _showSnack(
+          AppMessages.syncFailed,
+          actionLabel: 'Retry',
+          onAction: () => _syncCloud(manual: true),
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _syncing = false);
+    }
+  }
+
+  void _showSnack(
+    String message, {
+    String? actionLabel,
+    VoidCallback? onAction,
+  }) {
+    if (!mounted) return;
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          behavior: SnackBarBehavior.floating,
+          shape:
+              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
+          content: Text(message),
+          action: actionLabel != null && onAction != null
+              ? SnackBarAction(label: actionLabel, onPressed: onAction)
+              : null,
+        ),
+      );
+  }
+
+  DateTime? _reportReadyMonth() {
+    final now = DateTime.now();
+    final daysInMonth = DateTime(now.year, now.month + 1, 0).day;
+    if (now.day >= daysInMonth - 2) {
+      return DateTime(now.year, now.month);
+    }
+    if (now.day <= 3) {
+      return DateTime(now.year, now.month - 1);
+    }
+    return null;
+  }
+
+  Future<void> _openMonthReport(DateTime targetMonth) async {
+    final from =
+        DateTime(targetMonth.year, targetMonth.month).millisecondsSinceEpoch;
+    final to = DateTime(targetMonth.year, targetMonth.month + 1)
+        .millisecondsSinceEpoch;
+    final txns = await DB.all(from, to);
+    if (!mounted) return;
+    if (txns.isEmpty) {
+      _showSnack(
+        AppMessages.reportEmptyMonth(
+          DateFormat('MMMM yyyy').format(targetMonth),
+        ),
+      );
+      return;
+    }
+    await Navigator.of(context).push(
+      MaterialPageRoute<void>(
+        builder: (_) => MonthReportScreen(month: targetMonth),
+      ),
+    );
   }
 
   Future<void> _signOut() async {
@@ -217,9 +301,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
   */
 
-  Future<String?> _askPdfPassword({bool wrongPassword = false}) {
+  Future<String?> _askPdfPassword({
+    bool wrongPassword = false,
+    int wrongAttempts = 0,
+  }) {
     final c = TextEditingController();
     var obscure = true;
+    String? inlineError = wrongPassword
+        ? (wrongAttempts >= 3
+            ? AppMessages.pdfTooManyAttempts
+            : AppMessages.pdfWrongPassword)
+        : null;
+    AppLockService.skipNextLock = true;
     return showDialog<String>(
       context: context,
       barrierDismissible: false,
@@ -233,13 +326,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             mainAxisSize: MainAxisSize.min,
             crossAxisAlignment: CrossAxisAlignment.start,
             children: [
-              if (wrongPassword) ...[
-                Text(
-                  'Incorrect password. Please try again.',
-                  style: TextStyle(color: Theme.of(ctx).colorScheme.error),
-                ),
-                const SizedBox(height: 8),
-              ],
               TextField(
                 controller: c,
                 autofocus: true,
@@ -258,17 +344,44 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     onPressed: () => setDialogState(() => obscure = !obscure),
                   ),
                 ),
-                onSubmitted: (v) => Navigator.pop(dialogCtx, v.trim()),
+                onSubmitted: (v) {
+                  final trimmed = v.trim();
+                  if (trimmed.isEmpty) {
+                    setDialogState(
+                        () => inlineError = AppMessages.pdfNeedsPassword);
+                    return;
+                  }
+                  Navigator.pop(dialogCtx, trimmed);
+                },
               ),
+              if (inlineError != null) ...[
+                const SizedBox(height: 8),
+                Text(
+                  inlineError!,
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
             ],
           ),
           actions: [
             TextButton(
                 onPressed: () => Navigator.pop(dialogCtx),
                 child: const Text('Cancel')),
-            FilledButton(
-                onPressed: () => Navigator.pop(dialogCtx, c.text.trim()),
-                child: const Text('Unlock')),
+            if (wrongAttempts < 3)
+              FilledButton(
+                  onPressed: () {
+                    final trimmed = c.text.trim();
+                    if (trimmed.isEmpty) {
+                      setDialogState(
+                          () => inlineError = AppMessages.pdfNeedsPassword);
+                      return;
+                    }
+                    Navigator.pop(dialogCtx, trimmed);
+                  },
+                  child: const Text('Unlock')),
           ],
         ),
       ),
@@ -310,15 +423,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
     final parsed = parseUpiSms(text, DateTime.now().millisecondsSinceEpoch);
     if (parsed == null) {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: const Text('Could not parse UPI SMS. Try manual entry.'),
-        ),
-      );
+      _showSnack(AppMessages.smsNotFound);
       return;
     }
 
@@ -337,14 +442,52 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _importPdf() async {
-    setState(() => _loading = true);
-    try {
-      final res = await importStatementPdf(askPassword: _askPdfPassword);
+    var progressOpen = false;
+    void setParsingDialog(bool open) {
       if (!mounted) return;
-      if (res.cancelled) {
-        setState(() => _loading = false);
+      if (open && !progressOpen) {
+        progressOpen = true;
+        showDialog<void>(
+          context: context,
+          barrierDismissible: false,
+          builder: (_) => PopScope(
+            canPop: false,
+            child: AlertDialog(
+              shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(24)),
+              content: const Row(
+                children: [
+                  SizedBox(
+                    width: 24,
+                    height: 24,
+                    child: CircularProgressIndicator(strokeWidth: 2.5),
+                  ),
+                  SizedBox(width: 16),
+                  Expanded(child: Text(AppMessages.pdfParsing)),
+                ],
+              ),
+            ),
+          ),
+        );
+      } else if (!open && progressOpen) {
+        progressOpen = false;
+        Navigator.of(context, rootNavigator: true).pop();
+      }
+    }
+
+    try {
+      final res = await importStatementPdf(
+        askPassword: _askPdfPassword,
+        onParsingStateChanged: setParsingDialog,
+      );
+      setParsingDialog(false);
+      if (!mounted || res.cancelled) return;
+
+      if (res.parsed == 0) {
+        _showSnack(AppMessages.pdfUnsupported);
         return;
       }
+
       if (res.latestDateMs != null) {
         final dt = DateTime.fromMillisecondsSinceEpoch(res.latestDateMs!);
         _month = DateTime(dt.year, dt.month);
@@ -361,7 +504,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             title: const Text('Duplicate PDF detected'),
             content: Text(
-              'All ${res.skippedDuplicates} transactions from this statement are already imported. No duplicate entries were added.',
+              'All ${res.skippedDuplicates} transactions from this statement are already imported.',
             ),
             actions: [
               FilledButton(
@@ -383,27 +526,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (res.skippedDuplicates > 0) {
         parts.add('${res.skippedDuplicates} duplicates skipped');
       }
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: Text(parts.isNotEmpty
-              ? 'PDF import: ${parts.join(', ')}'
-              : 'No transactions found in this PDF'),
-        ),
-      );
-    } catch (e) {
-      if (!mounted) return;
-      setState(() => _loading = false);
-      ScaffoldMessenger.of(context).showSnackBar(
-        SnackBar(
-          behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
-          content: Text('Could not read PDF: $e'),
-        ),
-      );
+      _showSnack(parts.isNotEmpty ? parts.join(', ') : AppMessages.pdfUnsupported);
+    } on PdfImportException catch (e) {
+      setParsingDialog(false);
+      _showSnack(e.message);
+    } catch (_) {
+      setParsingDialog(false);
+      _showSnack(AppMessages.pdfCorrupted);
+    } finally {
+      setParsingDialog(false);
     }
   }
 
@@ -516,6 +647,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final rem = TextEditingController();
     var type = initialType;
     var paymentType = 'cash';
+    String? inlineError;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => StatefulBuilder(
@@ -546,6 +678,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 controller: amt,
                 keyboardType:
                     const TextInputType.numberWithOptions(decimal: true),
+                onChanged: (_) {
+                  if (inlineError != null) setS(() => inlineError = null);
+                },
                 decoration: InputDecoration(
                   labelText: 'Amount',
                   prefixText: '₹ ',
@@ -559,6 +694,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               const SizedBox(height: 12),
               TextField(
                 controller: rem,
+                onChanged: (_) {
+                  if (inlineError != null) setS(() => inlineError = null);
+                },
                 decoration: InputDecoration(
                   labelText: 'Remark (tea, cash from mom...)',
                   filled: true,
@@ -606,6 +744,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   if (v != null) setS(() => paymentType = v);
                 },
               ),
+              if (inlineError != null) ...[
+                const SizedBox(height: 10),
+                Text(
+                  inlineError!,
+                  style: TextStyle(
+                    color: Theme.of(ctx).colorScheme.error,
+                    fontSize: 12.5,
+                  ),
+                ),
+              ],
             ],
           ),
           actions: [
@@ -613,7 +761,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('Cancel')),
             FilledButton(
-                onPressed: () => Navigator.pop(ctx, true),
+                onPressed: () {
+                  final a = double.tryParse(amt.text.trim());
+                  if (a == null || a <= 0) {
+                    setS(() => inlineError = AppMessages.enterValidAmount);
+                    return;
+                  }
+                  if (rem.text.trim().isEmpty) {
+                    setS(() => inlineError = AppMessages.enterRemark);
+                    return;
+                  }
+                  Navigator.pop(ctx, true);
+                },
                 child: const Text('Add')),
           ],
         ),
@@ -621,8 +780,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
     _addDialogOpen = false;
     if (ok != true) return;
-    final a = double.tryParse(amt.text.trim());
-    if (a == null || a <= 0 || rem.text.trim().isEmpty) return;
+    final a = double.parse(amt.text.trim());
     await DB.addManual(a, type, rem.text, party: paymentType);
     await _load();
   }
@@ -654,6 +812,118 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // ---------- build ----------
 
+  void _showAccountMenu() {
+    debugPrint('DIAG_ACCOUNT_TAPPED');
+    final scheme = Theme.of(context).colorScheme;
+    final user = CloudSync.currentUser;
+    final title = (user?.displayName?.trim().isNotEmpty ?? false)
+        ? user!.displayName!
+        : (user?.email ?? user?.phoneNumber ?? 'Signed in');
+    final syncFailed = CloudSync.state == SyncState.failed ||
+        CloudSync.state == SyncState.offline;
+
+    showModalBottomSheet<void>(
+      context: context,
+      useRootNavigator: true,
+      isScrollControlled: true,
+      showDragHandle: true,
+      builder: (ctx) => SafeArea(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Padding(
+              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    title,
+                    style: TextStyle(
+                      fontSize: 16,
+                      fontWeight: FontWeight.w700,
+                      color: scheme.onSurface,
+                    ),
+                  ),
+                  if ((user?.displayName?.trim().isNotEmpty ?? false) &&
+                      (user?.email != null || user?.phoneNumber != null))
+                    Text(
+                      user?.email ?? user?.phoneNumber ?? '',
+                      style: TextStyle(
+                        fontSize: 13,
+                        color: scheme.onSurfaceVariant,
+                      ),
+                    ),
+                  const SizedBox(height: 4),
+                  Text(
+                    _syncing ? 'Syncing...' : CloudSync.statusText,
+                    style: TextStyle(
+                      fontSize: 12,
+                      fontWeight:
+                          syncFailed ? FontWeight.w600 : FontWeight.w400,
+                      color:
+                          syncFailed ? scheme.error : scheme.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const Divider(height: 1),
+            ListTile(
+              enabled: !_syncing,
+              leading: _syncing
+                  ? const SizedBox(
+                      width: 20,
+                      height: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.sync_rounded),
+              title: Text(
+                _syncing
+                    ? 'Syncing...'
+                    : (syncFailed ? 'Tap to retry sync' : 'Sync now'),
+              ),
+              onTap: () {
+                Navigator.pop(ctx);
+                _syncCloud(manual: true);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.summarize_outlined),
+              title: const Text('Month report'),
+              onTap: () {
+                Navigator.pop(ctx);
+                _openMonthReport(_month);
+              },
+            ),
+            ListTile(
+              leading: const Icon(Icons.settings_outlined),
+              title: const Text('Settings'),
+              onTap: () {
+                Navigator.pop(ctx);
+                Navigator.push(
+                  context,
+                  MaterialPageRoute(
+                    builder: (_) => SettingsScreen(selectedMonth: _month),
+                  ),
+                );
+              },
+            ),
+            ListTile(
+              leading: Icon(Icons.logout_rounded, color: _red),
+              title: Text('Sign out', style: TextStyle(color: _red)),
+              onTap: () {
+                Navigator.pop(ctx);
+                _signOut();
+              },
+            ),
+            const SizedBox(height: 8),
+          ],
+        ),
+      ),
+    );
+  }
+
   @override
   Widget build(BuildContext context) {
     final now = DateTime.now();
@@ -663,8 +933,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       appBar: AppBar(
         centerTitle: true,
         scrolledUnderElevation: 0,
-        leading: PopupMenuButton<String>(
+        leading: IconButton(
           tooltip: 'Account',
+          onPressed: _showAccountMenu,
           icon: CircleAvatar(
             radius: 15,
             backgroundColor: scheme.primaryContainer,
@@ -674,93 +945,46 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               color: scheme.onPrimaryContainer,
             ),
           ),
-          onSelected: (v) {
-            if (v == 'sync') _syncCloud();
-            if (v == 'logout') _signOut();
-          },
-          itemBuilder: (_) {
-            final user = CloudSync.currentUser;
-            final title = (user?.displayName?.trim().isNotEmpty ?? false)
-                ? user!.displayName!
-                : (user?.email ?? user?.phoneNumber ?? 'Signed in');
-            return [
-              PopupMenuItem<String>(
-                enabled: false,
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  mainAxisSize: MainAxisSize.min,
-                  children: [
-                    Text(
-                      title,
-                      style: TextStyle(
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onSurface,
-                      ),
-                    ),
-                    if ((user?.displayName?.trim().isNotEmpty ?? false) &&
-                        (user?.email != null || user?.phoneNumber != null))
-                      Text(
-                        user?.email ?? user?.phoneNumber ?? '',
-                        style: TextStyle(
-                          fontSize: 12,
-                          color: scheme.onSurfaceVariant,
-                        ),
-                      ),
-                  ],
-                ),
-              ),
-              const PopupMenuDivider(),
-              const PopupMenuItem<String>(
-                value: 'sync',
-                child: Row(
-                  children: [
-                    Icon(Icons.sync_rounded, size: 18),
-                    SizedBox(width: 8),
-                    Text('Sync now'),
-                  ],
-                ),
-              ),
-              PopupMenuItem<String>(
-                value: 'logout',
-                child: Row(
-                  children: [
-                    Icon(Icons.logout_rounded, size: 18, color: _red),
-                    const SizedBox(width: 8),
-                    Text('Sign out', style: TextStyle(color: _red)),
-                  ],
-                ),
-              ),
-            ];
-          },
         ),
-        title: Container(
-          decoration: BoxDecoration(
-            color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.chevron_left),
-                  onPressed: () => _shift(-1)),
-              Text(DateFormat('MMM yyyy').format(_month),
-                  style: const TextStyle(
-                      fontSize: 16, fontWeight: FontWeight.w700)),
-              IconButton(
-                  visualDensity: VisualDensity.compact,
-                  icon: const Icon(Icons.chevron_right),
-                  onPressed: canNext ? () => _shift(1) : null),
-            ],
+        titleSpacing: 0,
+        title: FittedBox(
+          fit: BoxFit.scaleDown,
+          child: Container(
+            decoration: BoxDecoration(
+              color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
+              borderRadius: BorderRadius.circular(24),
+            ),
+            child: Row(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.chevron_left),
+                    onPressed: () => _shift(-1)),
+                Text(DateFormat('MMM yyyy').format(_month),
+                    style: const TextStyle(
+                        fontSize: 15, fontWeight: FontWeight.w700)),
+                IconButton(
+                    visualDensity: VisualDensity.compact,
+                    icon: const Icon(Icons.chevron_right),
+                    onPressed: canNext ? () => _shift(1) : null),
+              ],
+            ),
           ),
         ),
         actions: [
           IconButton(
+              visualDensity: VisualDensity.compact,
+              icon: const Icon(Icons.summarize_outlined),
+              tooltip: 'Month report',
+              onPressed: () => _openMonthReport(_month)),
+          IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.content_paste_outlined),
               tooltip: 'Paste SMS',
               onPressed: _pasteSms),
           IconButton(
+              visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.picture_as_pdf_outlined),
               tooltip: 'Import bank statement PDF',
               onPressed: _importPdf),
@@ -1032,6 +1256,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       dayItems.add(t);
     }
 
+    final now = DateTime.now();
+    final isCurrentMonth =
+        _month.year == now.year && _month.month == now.month;
+    final reportMonth = _reportReadyMonth();
+
     return RefreshIndicator(
       onRefresh: _load,
       child: ListView(
@@ -1040,127 +1269,159 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         children: [
           _heroCard(),
-          if (_all.isEmpty) ...[
-            const SizedBox(height: 16),
+          if (reportMonth != null && _all.isNotEmpty) ...[
+            const SizedBox(height: 12),
             Card(
               elevation: 0,
               margin: EdgeInsets.zero,
-              color: scheme.primaryContainer.withValues(alpha: 0.45),
+              color: scheme.primaryContainer.withValues(alpha: 0.5),
               shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(20)),
-              child: Padding(
-                padding: const EdgeInsets.all(18),
-                child: Column(
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Row(
-                      children: [
-                        Container(
-                          padding: const EdgeInsets.all(8),
-                          decoration: BoxDecoration(
-                            color: scheme.primary.withValues(alpha: 0.15),
-                            shape: BoxShape.circle,
-                          ),
-                          child: Icon(Icons.picture_as_pdf_rounded,
-                              color: scheme.primary, size: 20),
-                        ),
-                        const SizedBox(width: 10),
-                        Text(
-                          'Import bank statement',
-                          style: Theme.of(context)
-                              .textTheme
-                              .titleMedium
-                              ?.copyWith(fontWeight: FontWeight.w700),
-                        ),
-                      ],
+                  borderRadius: BorderRadius.circular(18)),
+              clipBehavior: Clip.antiAlias,
+              child: ListTile(
+                onTap: () => _openMonthReport(reportMonth),
+                leading: CircleAvatar(
+                  backgroundColor: scheme.primary.withValues(alpha: 0.15),
+                  child: Icon(Icons.summarize_rounded,
+                      color: scheme.primary, size: 20),
+                ),
+                title: const Text(
+                  AppMessages.reportReadyTitle,
+                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
+                ),
+                subtitle: Text(
+                  AppMessages.reportReadyBody(
+                    DateFormat('MMMM yyyy').format(reportMonth),
+                  ),
+                  style: TextStyle(
+                      fontSize: 12, color: scheme.onSurfaceVariant),
+                ),
+                trailing: Icon(Icons.chevron_right_rounded,
+                    color: scheme.primary),
+              ),
+            ),
+          ],
+          if (_all.isEmpty) ...[
+            const SizedBox(height: 16),
+            EmptyState(
+              icon: Icons.receipt_long_rounded,
+              title: isCurrentMonth
+                  ? AppMessages.emptyMonthTitle
+                  : AppMessages.emptySpecificMonth(
+                      DateFormat('MMMM yyyy').format(_month),
                     ),
-                    const SizedBox(height: 10),
-                    Text(
-                      'Select your bank statement PDF (supports password-protected PDFs) or paste a UPI SMS to track expenses.',
-                      style: Theme.of(context).textTheme.bodyMedium?.copyWith(
-                            color: scheme.onSurfaceVariant,
-                          ),
-                    ),
-                    const SizedBox(height: 14),
-                    Wrap(
-                      spacing: 8,
-                      runSpacing: 8,
-                      children: [
-                        FilledButton.icon(
-                          onPressed: _importPdf,
-                          icon: const Icon(Icons.upload_file_rounded, size: 18),
-                          label: const Text('Import PDF'),
-                        ),
-                        FilledButton.tonalIcon(
-                          onPressed: _pasteSms,
-                          icon:
-                              const Icon(Icons.content_paste_rounded, size: 18),
-                          label: const Text('Paste SMS'),
-                        ),
-                      ],
-                    ),
-                  ],
+              message: AppMessages.emptyMonthBody,
+              actionLabel: 'Add entry',
+              onAction: _addManual,
+              secondaryActionLabel: 'Import PDF',
+              onSecondaryAction: _importPdf,
+            ),
+          ] else ...[
+            if (_byRemark.isNotEmpty) ...[
+              const SizedBox(height: 16),
+              SizedBox(
+                height: 40,
+                child: ListView.separated(
+                  scrollDirection: Axis.horizontal,
+                  itemCount: _byRemark.length,
+                  separatorBuilder: (_, __) => const SizedBox(width: 8),
+                  itemBuilder: (_, i) {
+                    final r = _byRemark[i];
+                    final remark = r['remark'] as String;
+                    final selected = _selectedRemark == remark;
+                    return FilterChip(
+                      selected: selected,
+                      showCheckmark: false,
+                      avatar: Icon(_remarkIcon(remark), size: 16),
+                      label: Text('${_cap(remark)} ${_amount(r['total'])}'),
+                      shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(14)),
+                      onSelected: (_) {
+                        HapticFeedback.heavyImpact();
+                        setState(() {
+                          _selectedRemark = selected ? null : remark;
+                          if (_selectedRemark != null) _filter = 'all';
+                        });
+                      },
+                    );
+                  },
                 ),
               ),
-            ),
-          ],
-          if (_byRemark.isNotEmpty) ...[
-            const SizedBox(height: 16),
-            SizedBox(
-              height: 40,
-              child: ListView.separated(
-                scrollDirection: Axis.horizontal,
-                itemCount: _byRemark.length,
-                separatorBuilder: (_, __) => const SizedBox(width: 8),
-                itemBuilder: (_, i) {
-                  final r = _byRemark[i];
-                  final remark = r['remark'] as String;
-                  final selected = _selectedRemark == remark;
-                  return FilterChip(
-                    selected: selected,
-                    showCheckmark: false,
-                    avatar: Icon(_remarkIcon(remark), size: 16),
-                    label: Text('${_cap(remark)} ${_amount(r['total'])}'),
-                    shape: RoundedRectangleBorder(
-                        borderRadius: BorderRadius.circular(14)),
-                    onSelected: (_) {
-                      HapticFeedback.heavyImpact();
-                      setState(() {
-                        _selectedRemark = selected ? null : remark;
-                        if (_selectedRemark != null) _filter = 'all';
-                      });
-                    },
-                  );
-                },
-              ),
-            ),
-          ],
-          const SizedBox(height: 10),
-          SizedBox(key: _txnsKey, height: 0),
-          if (dayItems.isEmpty)
-            _empty(_selectedRemark != null
-                ? 'No entries for ${_cap(_selectedRemark!)}'
-                : 'No transactions in this filter')
-          else
-            for (final item in dayItems)
-              if (item is String)
-                Padding(
-                  padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
-                  child: Text(
-                    item,
-                    style: TextStyle(
-                      fontSize: 12.5,
-                      fontWeight: FontWeight.w700,
-                      letterSpacing: 0.4,
-                      color: scheme.onSurfaceVariant,
+            ],
+            const SizedBox(height: 10),
+            SizedBox(key: _txnsKey, height: 0),
+            if (dayItems.isEmpty)
+              Padding(
+                padding: const EdgeInsets.only(top: 12),
+                child: _buildEmptyFilterState(),
+              )
+            else
+              for (final item in dayItems)
+                if (item is String)
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
+                    child: Text(
+                      item,
+                      style: TextStyle(
+                        fontSize: 12.5,
+                        fontWeight: FontWeight.w700,
+                        letterSpacing: 0.4,
+                        color: scheme.onSurfaceVariant,
+                      ),
                     ),
-                  ),
-                )
-              else
-                _unifiedTxnCard(item as Rec),
+                  )
+                else
+                  _unifiedTxnCard(item as Rec),
+          ],
         ],
       ),
     );
+  }
+
+  Widget _buildEmptyFilterState() {
+    if (_selectedRemark != null) {
+      return EmptyState(
+        icon: Icons.search_off_rounded,
+        title: AppMessages.emptySearchTitle,
+        message: AppMessages.emptySearchBody,
+        actionLabel: 'Clear filter',
+        onAction: () => setState(() {
+          _selectedRemark = null;
+          _filter = 'all';
+        }),
+      );
+    }
+    switch (_filter) {
+      case 'untagged':
+        return const EmptyState(
+          icon: Icons.task_alt_rounded,
+          title: AppMessages.emptyFilterTitle,
+          message: AppMessages.emptyUntaggedBody,
+        );
+      case 'debit':
+        return const EmptyState(
+          icon: Icons.arrow_upward_rounded,
+          title: AppMessages.emptyFilterTitle,
+          message: AppMessages.emptySpentBody,
+        );
+      case 'credit':
+        return const EmptyState(
+          icon: Icons.arrow_downward_rounded,
+          title: AppMessages.emptyFilterTitle,
+          message: AppMessages.emptyReceivedBody,
+        );
+      default:
+        return EmptyState(
+          icon: Icons.search_off_rounded,
+          title: AppMessages.emptySearchTitle,
+          message: AppMessages.emptySearchBody,
+          actionLabel: 'Clear filter',
+          onAction: () => setState(() {
+            _selectedRemark = null;
+            _filter = 'all';
+          }),
+        );
+    }
   }
 
   Widget _filterPill(
@@ -1451,6 +1712,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ],
                 ),
               ),
+          ] else if (_all.isNotEmpty) ...[
+            const SizedBox(height: 8),
+            Text(
+              AppMessages.emptyBankHint,
+              style: TextStyle(
+                fontSize: 11.5,
+                color: scheme.onPrimary.withValues(alpha: 0.78),
+              ),
+            ),
           ],
         ],
       ),
@@ -1580,10 +1850,92 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Widget _empty(String t) => Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 4, vertical: 12),
-        child: Text(t, style: TextStyle(color: Theme.of(context).hintColor)),
-      );
+  // Reusable EmptyState widget
+}
+
+class EmptyState extends StatelessWidget {
+  const EmptyState({
+    super.key,
+    required this.icon,
+    required this.title,
+    required this.message,
+    this.actionLabel,
+    this.onAction,
+    this.secondaryActionLabel,
+    this.onSecondaryAction,
+  });
+
+  final IconData icon;
+  final String title;
+  final String message;
+  final String? actionLabel;
+  final VoidCallback? onAction;
+  final String? secondaryActionLabel;
+  final VoidCallback? onSecondaryAction;
+
+  @override
+  Widget build(BuildContext context) {
+    final scheme = Theme.of(context).colorScheme;
+    return Container(
+      width: double.infinity,
+      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
+      decoration: BoxDecoration(
+        color: scheme.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(20),
+        border: Border.all(
+          color: scheme.outlineVariant.withValues(alpha: 0.4),
+        ),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            padding: const EdgeInsets.all(14),
+            decoration: BoxDecoration(
+              color: scheme.primaryContainer.withValues(alpha: 0.6),
+              shape: BoxShape.circle,
+            ),
+            child: Icon(icon, size: 32, color: scheme.primary),
+          ),
+          const SizedBox(height: 12),
+          Text(
+            title,
+            style: Theme.of(context).textTheme.titleMedium?.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+            textAlign: TextAlign.center,
+          ),
+          const SizedBox(height: 4),
+          Text(
+            message,
+            style: Theme.of(context).textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+            textAlign: TextAlign.center,
+          ),
+          if (actionLabel != null && onAction != null) ...[
+            const SizedBox(height: 16),
+            Wrap(
+              spacing: 8,
+              runSpacing: 8,
+              alignment: WrapAlignment.center,
+              children: [
+                FilledButton(
+                  onPressed: onAction,
+                  child: Text(actionLabel!),
+                ),
+                if (secondaryActionLabel != null && onSecondaryAction != null)
+                  FilledButton.tonal(
+                    onPressed: onSecondaryAction,
+                    child: Text(secondaryActionLabel!),
+                  ),
+              ],
+            ),
+          ],
+        ],
+      ),
+    );
+  }
 }
 
 class _BankDetailScreen extends StatefulWidget {

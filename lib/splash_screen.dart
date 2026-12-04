@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'db.dart';
+import 'app_lock_service.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
 
@@ -89,9 +90,11 @@ class _SplashScreenState extends State<SplashScreen>
 
   void _goHome() {
     if (!mounted) return;
-    final target = FirebaseAuth.instance.currentUser != null
-        ? const HomeScreen()
-        : const LoginScreen();
+    final signedIn = FirebaseAuth.instance.currentUser != null;
+    if (signedIn) {
+      AppLockService.lockIfEnabledOnColdStart();
+    }
+    final target = signedIn ? const HomeScreen() : const LoginScreen();
     Navigator.of(context).pushReplacement(
       PageRouteBuilder(
         transitionDuration: const Duration(milliseconds: 400),
