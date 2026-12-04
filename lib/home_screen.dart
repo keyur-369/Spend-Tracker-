@@ -12,6 +12,7 @@ import 'db.dart';
 import 'firebase_sync.dart';
 import 'future_payments.dart';
 import 'future_payments_screen.dart';
+import 'home_guide.dart';
 import 'login_screen.dart';
 import 'messages.dart';
 import 'month_report.dart';
@@ -57,7 +58,7 @@ IconData _remarkIcon(String remark) {
   }
 }
 
-enum _AccountAction { monthReport, settings, signOut }
+enum _AccountAction { monthReport, settings, signOut, skipGuide }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
@@ -75,6 +76,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _txnsKey = GlobalKey();
   StreamSubscription<Uri?>? _widgetClickSub;
   bool _addDialogOpen = false;
+  bool _shortcutsReady = false;
+  bool _openedFromShortcut = false;
+  bool _guideChecked = false;
+  bool _guideOpen = false;
+  final _guideAnchors = {
+    for (final target in HomeGuideTarget.values) target: GlobalKey(),
+  };
 
   double _spentTotal = 0;
   double _recvTotal = 0;
@@ -88,12 +96,18 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   void initState() {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
+    AppLockService.locked.addListener(_onAppLockChanged);
     _load().then((_) {
-      if (mounted) unawaited(updateHomeWidget());
+      if (!mounted) return;
+      unawaited(updateHomeWidget());
+      unawaited(_maybeShowGuide());
     });
     _syncCloud();
     unawaited(_loadFuturePayments());
-    _initShortcuts();
+    unawaited(_initShortcuts().whenComplete(() {
+      _shortcutsReady = true;
+      unawaited(_maybeShowGuide());
+    }));
     // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
     // _init();
   }
@@ -221,9 +235,80 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
+    AppLockService.locked.removeListener(_onAppLockChanged);
     _widgetClickSub?.cancel();
     _scrollCtrl.dispose();
     super.dispose();
+  }
+
+  void _onAppLockChanged() {
+    if (!AppLockService.locked.value) unawaited(_maybeShowGuide());
+  }
+
+  bool get _canOpenGuide =>
+      mounted &&
+      !AppLockService.locked.value &&
+      ModalRoute.of(context)?.isCurrent == true;
+
+  Future<void> _maybeShowGuide({bool replay = false}) async {
+    if (_guideOpen || !_canOpenGuide) return;
+    if (!replay &&
+        (_guideChecked || _loading || !_shortcutsReady || _openedFromShortcut)) {
+      return;
+    }
+    final owner = CloudSync.uid;
+    if (owner == null) return;
+    _guideOpen = true;
+    try {
+      if (!replay && await HomeGuideProgress.hasSeen(owner)) {
+        _guideChecked = true;
+        return;
+      }
+      await WidgetsBinding.instance.endOfFrame;
+      if (!_canOpenGuide || CloudSync.uid != owner) return;
+      if (!replay && (_loading || _openedFromShortcut)) return;
+
+      if (_scrollCtrl.hasClients && _scrollCtrl.offset != 0) {
+        _scrollCtrl.jumpTo(0);
+        await WidgetsBinding.instance.endOfFrame;
+        if (!_canOpenGuide || CloudSync.uid != owner) return;
+      }
+      final name = CloudSync.currentUser?.displayName?.trim();
+      if (!mounted) return;
+      _guideChecked = true;
+      var outcome = await showHomeGuide(
+        context,
+        name: name == null || name.isEmpty ? null : name,
+        anchors: _guideAnchors,
+      );
+      if (outcome == HomeGuideOutcome.completed) {
+        outcome = await _guideAccountAndSettings(owner);
+      }
+      if (outcome != null && mounted && CloudSync.uid == owner) {
+        await HomeGuideProgress.markSeen(owner);
+      }
+    } catch (error) {
+      debugPrint('Couldn’t open the home guide: $error');
+    } finally {
+      _guideOpen = false;
+    }
+  }
+
+  Future<HomeGuideOutcome?> _guideAccountAndSettings(String owner) async {
+    if (!_canOpenGuide || CloudSync.uid != owner) return null;
+    final action = await _openAccountMenu(guiding: true);
+    if (action == _AccountAction.skipGuide) return HomeGuideOutcome.skipped;
+    if (action != _AccountAction.settings ||
+        !mounted ||
+        !_canOpenGuide ||
+        CloudSync.uid != owner) {
+      return null;
+    }
+    return Navigator.of(context).push<HomeGuideOutcome>(
+      MaterialPageRoute(
+        builder: (_) => SettingsScreen(selectedMonth: _month, guided: true),
+      ),
+    );
   }
 
   @override
@@ -243,6 +328,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final initialUri = await HomeWidget.initiallyLaunchedFromHomeWidget();
       if (initialUri != null && mounted) {
+        if (initialUri.scheme == 'spendtracker') _openedFromShortcut = true;
         WidgetsBinding.instance.addPostFrameCallback((_) {
           if (mounted) _handleWidgetUri(initialUri);
         });
@@ -291,6 +377,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   void _handleWidgetUri(Uri? uri) {
     if (uri == null || !mounted || uri.scheme != 'spendtracker') return;
+    _openedFromShortcut = true;
     if (uri.host == 'add') {
       final type = uri.queryParameters['type'] == 'credit' ? 'credit' : 'debit';
       _addManual(initialType: type);
@@ -837,7 +924,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // ---------- build ----------
 
-  Future<void> _showAccountMenu() async {
+  Future<_AccountAction?> _openAccountMenu({bool guiding = false}) {
     final user = CloudSync.currentUser;
     final name = user?.displayName?.trim();
     final contacts = [
@@ -845,11 +932,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       user?.phoneNumber,
     ].whereType<String>().where((contact) => contact.isNotEmpty);
 
-    final action = await showModalBottomSheet<_AccountAction>(
+    return showModalBottomSheet<_AccountAction>(
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
-      showDragHandle: true,
+      showDragHandle: !guiding,
+      isDismissible: !guiding,
+      enableDrag: !guiding,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
         final scheme = theme.colorScheme;
@@ -895,6 +984,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       ),
                     ),
                     const Divider(height: 1),
+                    if (guiding) ...[
+                      Padding(
+                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                        child: ClipRRect(
+                          borderRadius: BorderRadius.circular(20),
+                          child: TourBanner(
+                            title: 'Account menu guide',
+                            icon: Icons.person_outline_rounded,
+                            onSkip: () => Navigator.pop(
+                              sheetContext,
+                              _AccountAction.skipGuide,
+                            ),
+                          ),
+                        ),
+                      ),
+                      const SizedBox(height: 4),
+                    ],
                     ListTile(
                       leading: syncing
                           ? const SizedBox.square(
@@ -903,19 +1009,38 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                             )
                           : const Icon(Icons.sync_rounded),
                       title: const Text('Sync now'),
-                      onTap: syncing ? null : () => _syncCloud(manual: true),
+                      subtitle: guiding
+                          ? const Text(
+                              'Sync your transactions with your cloud account.',
+                            )
+                          : null,
+                      onTap: guiding || syncing
+                          ? null
+                          : () => _syncCloud(manual: true),
                     ),
                     ListTile(
                       leading: const Icon(Icons.summarize_outlined),
                       title: const Text('Month report'),
-                      onTap: () => Navigator.pop(
-                        sheetContext,
-                        _AccountAction.monthReport,
-                      ),
+                      subtitle: guiding
+                          ? const Text(
+                              'View, share, save, or print your monthly PDF.',
+                            )
+                          : null,
+                      onTap: guiding
+                          ? null
+                          : () => Navigator.pop(
+                                sheetContext,
+                                _AccountAction.monthReport,
+                              ),
                     ),
                     ListTile(
                       leading: const Icon(Icons.settings_outlined),
                       title: const Text('Settings'),
+                      subtitle: guiding
+                          ? const Text(
+                              'Manage App Lock, privacy, sync, and reports.',
+                            )
+                          : null,
                       onTap: () => Navigator.pop(
                         sheetContext,
                         _AccountAction.settings,
@@ -927,11 +1052,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                         'Sign out',
                         style: TextStyle(color: scheme.error),
                       ),
-                      onTap: () => Navigator.pop(
-                        sheetContext,
-                        _AccountAction.signOut,
-                      ),
+                      subtitle: guiding
+                          ? const Text('Sign out of your account on this phone.')
+                          : null,
+                      onTap: guiding
+                          ? null
+                          : () => Navigator.pop(
+                                sheetContext,
+                                _AccountAction.signOut,
+                              ),
                     ),
+                    if (guiding)
+                      Align(
+                        alignment: AlignmentDirectional.centerEnd,
+                        child: Padding(
+                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                          child: FilledButton(
+                            onPressed: () => Navigator.pop(
+                              sheetContext,
+                              _AccountAction.settings,
+                            ),
+                            child: const Text('Open Settings'),
+                          ),
+                        ),
+                      ),
                   ],
                 );
               },
@@ -940,19 +1084,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         );
       },
     );
+  }
+
+  Future<void> _showAccountMenu() async {
+    final action = await _openAccountMenu();
     if (!mounted || action == null) return;
 
     switch (action) {
       case _AccountAction.monthReport:
         await _openMonthReport(_month);
       case _AccountAction.settings:
-        await Navigator.of(context).push<void>(
+        final replay = await Navigator.of(context).push<bool>(
           MaterialPageRoute(
             builder: (_) => SettingsScreen(selectedMonth: _month),
           ),
         );
+        await _maybeShowGuide(replay: replay == true);
       case _AccountAction.signOut:
         await _signOut();
+      case _AccountAction.skipGuide:
+        break;
     }
   }
 
@@ -966,6 +1117,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         centerTitle: true,
         scrolledUnderElevation: 0,
         leading: IconButton(
+          key: _guideAnchors[HomeGuideTarget.account],
           tooltip: 'Account',
           onPressed: _showAccountMenu,
           icon: CircleAvatar(
@@ -982,6 +1134,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         title: FittedBox(
           fit: BoxFit.scaleDown,
           child: Container(
+            key: _guideAnchors[HomeGuideTarget.month],
             decoration: BoxDecoration(
               color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
               borderRadius: BorderRadius.circular(24),
@@ -1011,11 +1164,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               tooltip: 'Month report',
               onPressed: () => _openMonthReport(_month)),
           IconButton(
+              key: _guideAnchors[HomeGuideTarget.sms],
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.content_paste_outlined),
               tooltip: 'Paste SMS',
               onPressed: _pasteSms),
           IconButton(
+              key: _guideAnchors[HomeGuideTarget.statement],
               visualDensity: VisualDensity.compact,
               icon: const Icon(Icons.picture_as_pdf_outlined),
               tooltip: 'Import bank statement PDF',
@@ -1222,6 +1377,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Widget _floatingAddButton() {
     final scheme = Theme.of(context).colorScheme;
     return Material(
+      key: _guideAnchors[HomeGuideTarget.manual],
       color: scheme.primary,
       elevation: 5,
       shadowColor: scheme.primary.withValues(alpha: 0.35),
@@ -1306,6 +1462,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             Card(
               margin: EdgeInsets.zero,
               child: ListTile(
+                key: _guideAnchors[HomeGuideTarget.payments],
                 leading: const Icon(Icons.event_note_outlined),
                 title: const Text('Future Payments'),
                 subtitle: Text(
@@ -1363,8 +1520,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       DateFormat('MMMM yyyy').format(_month),
                     ),
               message: AppMessages.emptyMonthBody,
-              actionLabel: 'Add entry',
-              onAction: _addManual,
               secondaryActionLabel: 'Import PDF',
               onSecondaryAction: _importPdf,
             ),
@@ -1965,17 +2120,19 @@ class EmptyState extends StatelessWidget {
                 ),
             textAlign: TextAlign.center,
           ),
-          if (actionLabel != null && onAction != null) ...[
+          if ((actionLabel != null && onAction != null) ||
+              (secondaryActionLabel != null && onSecondaryAction != null)) ...[
             const SizedBox(height: 16),
             Wrap(
               spacing: 8,
               runSpacing: 8,
               alignment: WrapAlignment.center,
               children: [
-                FilledButton(
-                  onPressed: onAction,
-                  child: Text(actionLabel!),
-                ),
+                if (actionLabel != null && onAction != null)
+                  FilledButton(
+                    onPressed: onAction,
+                    child: Text(actionLabel!),
+                  ),
                 if (secondaryActionLabel != null && onSecondaryAction != null)
                   FilledButton.tonal(
                     onPressed: onSecondaryAction,

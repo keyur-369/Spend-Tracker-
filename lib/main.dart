@@ -65,7 +65,12 @@ class _MyAppState extends State<MyApp> {
           navigatorKey: _navigatorKey,
           title: 'Spend Tracker',
           debugShowCheckedModeBanner: false,
-          theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+          theme: ThemeData(
+            colorSchemeSeed: Colors.teal,
+            useMaterial3: true,
+            fontFamily: 'Inter',
+            fontFamilyFallback: const ['sans-serif'],
+          ),
           builder: ready
               ? (context, child) => _AppLockGate(
                     navigatorKey: _navigatorKey,

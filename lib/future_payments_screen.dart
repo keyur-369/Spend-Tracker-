@@ -131,20 +131,27 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
 
   @override
   Widget build(BuildContext context) {
-    final theme = Theme.of(context);
-    final scheme = theme.colorScheme;
+    final scheme = Theme.of(context).colorScheme;
     final payments = _payments;
     final now = DateTime.now();
     final today = DateUtils.dateOnly(now);
     final month = FuturePayment.nextMonth(now);
 
     return Scaffold(
-      appBar: AppBar(title: const Text('Future Payments')),
+      appBar: AppBar(
+        title: const Text('Future Payments'),
+        scrolledUnderElevation: 0,
+      ),
       floatingActionButton: payments == null || _loadFailed
           ? null
           : FloatingActionButton.extended(
               onPressed: _busy ? null : () => _edit(),
-              icon: const Icon(Icons.add),
+              backgroundColor: scheme.primary,
+              foregroundColor: scheme.onPrimary,
+              shape: RoundedRectangleBorder(
+                borderRadius: BorderRadius.circular(22),
+              ),
+              icon: const Icon(Icons.add_rounded),
               label: const Text('Add payment'),
             ),
       body: _loadFailed
@@ -156,91 +163,271 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
             )
           : payments == null
               ? const Center(child: CircularProgressIndicator())
-              : ListView(
-                  padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-                  children: [
-                    Card(
-                      margin: EdgeInsets.zero,
-                      color: scheme.primaryContainer,
+              : Center(
+                  child: ConstrainedBox(
+                    constraints: const BoxConstraints(maxWidth: 640),
+                    child: ListView(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
+                      children: [
+                        _PaymentSummary(
+                          month: month,
+                          totalPaise:
+                              FuturePayment.nextMonthTotal(payments, now),
+                        ),
+                        if (!_notificationsEnabled &&
+                            payments.any((payment) => !payment.paid)) ...[
+                          const SizedBox(height: 12),
+                          Card(
+                            margin: EdgeInsets.zero,
+                            elevation: 0,
+                            color:
+                                scheme.primaryContainer.withValues(alpha: 0.5),
+                            child: ListTile(
+                              leading: Icon(
+                                Icons.notifications_outlined,
+                                color: scheme.primary,
+                              ),
+                              title: const Text('Enable reminders'),
+                              subtitle: const Text(
+                                'Get notified 3 days before a bill is due.',
+                              ),
+                              trailing: const Icon(Icons.chevron_right_rounded),
+                              onTap: _enableNotifications,
+                            ),
+                          ),
+                        ],
+                        const SizedBox(height: 20),
+                        if (payments.isEmpty)
+                          _emptyPayments(context)
+                        else ...[
+                          Padding(
+                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                            child: Text(
+                              'Scheduled payments',
+                              style: Theme.of(context).textTheme.titleSmall,
+                            ),
+                          ),
+                          for (final payment in payments)
+                            _paymentRow(payment, today),
+                        ],
+                      ],
+                    ),
+                  ),
+                ),
+    );
+  }
+
+  Widget _emptyPayments(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return Card(
+      margin: EdgeInsets.zero,
+      elevation: 0,
+      color: scheme.surfaceContainerLow,
+      shape: _paymentCardShape(scheme),
+      child: Padding(
+        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        child: Column(
+          children: [
+            CircleAvatar(
+              backgroundColor: scheme.primaryContainer,
+              foregroundColor: scheme.onPrimaryContainer,
+              child: const Icon(Icons.event_note_outlined),
+            ),
+            const SizedBox(height: 12),
+            Text(
+              'No payments planned',
+              style: theme.textTheme.titleMedium,
+              textAlign: TextAlign.center,
+            ),
+            const SizedBox(height: 4),
+            Text(
+              'Add a credit card bill or another upcoming payment.',
+              style: theme.textTheme.bodyMedium?.copyWith(
+                color: scheme.onSurfaceVariant,
+              ),
+              textAlign: TextAlign.center,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  Widget _paymentRow(FuturePayment payment, DateTime today) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final overdue = !payment.paid && payment.dueDate.isBefore(today);
+    final status = payment.paid
+        ? 'Paid'
+        : overdue
+            ? 'Overdue'
+            : null;
+    final statusColor = overdue ? scheme.error : scheme.primary;
+
+    return Card(
+      margin: const EdgeInsets.only(bottom: 8),
+      elevation: 0,
+      color: scheme.surfaceContainerLow,
+      shape: _paymentCardShape(scheme),
+      clipBehavior: Clip.antiAlias,
+      child: ListTile(
+        contentPadding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        leading: CircleAvatar(
+          backgroundColor:
+              overdue ? scheme.errorContainer : scheme.primaryContainer,
+          foregroundColor:
+              overdue ? scheme.onErrorContainer : scheme.onPrimaryContainer,
+          child: Icon(
+            payment.paid
+                ? Icons.check_circle_outline
+                : Icons.receipt_long_outlined,
+            size: 20,
+          ),
+        ),
+        title: Text(
+          payment.name,
+          style:
+              theme.textTheme.titleSmall?.copyWith(fontWeight: FontWeight.w600),
+        ),
+        subtitle: Padding(
+          padding: const EdgeInsets.only(top: 4),
+          child: Column(
+            crossAxisAlignment: CrossAxisAlignment.start,
+            children: [
+              Text(
+                'Due ${DateFormat('d MMM yyyy').format(payment.dueDate)}',
+                style: theme.textTheme.bodySmall?.copyWith(
+                  color: scheme.onSurfaceVariant,
+                ),
+              ),
+              const SizedBox(height: 4),
+              Wrap(
+                crossAxisAlignment: WrapCrossAlignment.center,
+                spacing: 8,
+                runSpacing: 4,
+                children: [
+                  Text(
+                    FuturePayment.formatAmount(payment.amountPaise),
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: scheme.onSurface,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                  if (status != null)
+                    DecoratedBox(
+                      decoration: BoxDecoration(
+                        color: statusColor.withValues(alpha: 0.10),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
                       child: Padding(
-                        padding: const EdgeInsets.all(20),
-                        child: Column(
-                          crossAxisAlignment: CrossAxisAlignment.start,
-                          children: [
-                            Text(
-                              'Due in ${DateFormat('MMMM yyyy').format(month)}',
-                              style: theme.textTheme.titleMedium,
-                            ),
-                            const SizedBox(height: 4),
-                            Text(
-                              FuturePayment.formatAmount(
-                                  FuturePayment.nextMonthTotal(payments, now)),
-                              style: theme.textTheme.headlineLarge,
-                            ),
-                          ],
+                        padding: const EdgeInsets.symmetric(
+                            horizontal: 8, vertical: 2),
+                        child: Text(
+                          status,
+                          style: theme.textTheme.labelSmall
+                              ?.copyWith(color: statusColor),
                         ),
                       ),
                     ),
-                    if (!_notificationsEnabled &&
-                        payments.any((payment) => !payment.paid)) ...[
-                      const SizedBox(height: 12),
-                      ListTile(
-                        leading: const Icon(Icons.notifications_outlined),
-                        title: const Text('Enable reminders'),
-                        subtitle: const Text(
-                            'Get notified 3 days before a bill is due.'),
-                        trailing: const Icon(Icons.chevron_right),
-                        onTap: _enableNotifications,
-                      ),
-                    ],
-                    const SizedBox(height: 16),
-                    if (payments.isEmpty)
-                      const ListTile(
-                        title: Text('No payments planned'),
-                        subtitle: Text(
-                          'Add a credit card bill or another upcoming payment.',
-                        ),
-                      )
-                    else
-                      for (final payment in payments)
-                        Card(
-                          margin: const EdgeInsets.only(bottom: 8),
-                          child: ListTile(
-                            leading: Icon(payment.paid
-                                ? Icons.check_circle_outline
-                                : Icons.receipt_long_outlined),
-                            title: Text(payment.name),
-                            subtitle: Text(
-                              '${FuturePayment.formatAmount(payment.amountPaise)}'
-                              ' · ${DateFormat('d MMM yyyy').format(payment.dueDate)}'
-                              '${payment.paid ? ' · Paid' : payment.dueDate.isBefore(today) ? ' · Overdue' : ''}',
-                            ),
-                            onTap: _busy ? null : () => _edit(payment),
-                            trailing: PopupMenuButton<_PaymentAction>(
-                              tooltip: 'Payment actions',
-                              enabled: !_busy,
-                              onSelected: (action) => _act(action, payment),
-                              itemBuilder: (_) => [
-                                const PopupMenuItem(
-                                  value: _PaymentAction.edit,
-                                  child: Text('Edit'),
-                                ),
-                                PopupMenuItem(
-                                  value: _PaymentAction.togglePaid,
-                                  child: Text(payment.paid
-                                      ? 'Mark unpaid'
-                                      : 'Mark as paid'),
-                                ),
-                                const PopupMenuItem(
-                                  value: _PaymentAction.delete,
-                                  child: Text('Delete'),
-                                ),
-                              ],
-                            ),
-                          ),
-                        ),
-                  ],
-                ),
+                ],
+              ),
+            ],
+          ),
+        ),
+        onTap: _busy ? null : () => _edit(payment),
+        trailing: PopupMenuButton<_PaymentAction>(
+          tooltip: 'Payment actions',
+          enabled: !_busy,
+          onSelected: (action) => _act(action, payment),
+          itemBuilder: (_) => [
+            const PopupMenuItem(
+              value: _PaymentAction.edit,
+              child: Text('Edit'),
+            ),
+            PopupMenuItem(
+              value: _PaymentAction.togglePaid,
+              child: Text(payment.paid ? 'Mark unpaid' : 'Mark as paid'),
+            ),
+            const PopupMenuItem(
+              value: _PaymentAction.delete,
+              child: Text('Delete'),
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+
+  RoundedRectangleBorder _paymentCardShape(ColorScheme scheme) =>
+      RoundedRectangleBorder(
+        borderRadius: BorderRadius.circular(16),
+        side: BorderSide(color: scheme.outlineVariant.withValues(alpha: 0.4)),
+      );
+}
+
+class _PaymentSummary extends StatelessWidget {
+  const _PaymentSummary({required this.month, required this.totalPaise});
+
+  final DateTime month;
+  final int totalPaise;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    return DecoratedBox(
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(
+          begin: Alignment.topLeft,
+          end: Alignment.bottomRight,
+          colors: [scheme.primary, scheme.tertiary],
+        ),
+        boxShadow: [
+          BoxShadow(
+            color: scheme.primary.withValues(alpha: 0.18),
+            blurRadius: 14,
+            offset: const Offset(0, 6),
+          ),
+        ],
+      ),
+      child: Padding(
+        padding: const EdgeInsets.all(20),
+        child: Row(
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Expanded(
+              child: Column(
+                crossAxisAlignment: CrossAxisAlignment.start,
+                children: [
+                  Text(
+                    'Due in ${DateFormat('MMMM yyyy').format(month)}',
+                    style: theme.textTheme.titleSmall?.copyWith(
+                      color: scheme.onPrimary.withValues(alpha: 0.9),
+                    ),
+                  ),
+                  const SizedBox(height: 6),
+                  Text(
+                    FuturePayment.formatAmount(totalPaise),
+                    style: theme.textTheme.headlineLarge?.copyWith(
+                      color: scheme.onPrimary,
+                      fontWeight: FontWeight.w700,
+                      fontFeatures: const [FontFeature.tabularFigures()],
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(width: 12),
+            CircleAvatar(
+              backgroundColor: scheme.onPrimary.withValues(alpha: 0.14),
+              foregroundColor: scheme.onPrimary,
+              child: const Icon(Icons.calendar_month_outlined, size: 23),
+            ),
+          ],
+        ),
+      ),
     );
   }
 }
@@ -303,10 +490,20 @@ class _PaymentDialogState extends State<_PaymentDialog> {
     if (date != null && mounted) setState(() => _date = date);
   }
 
+  InputDecoration _fieldDecoration(String label) => InputDecoration(
+        labelText: label,
+        filled: true,
+        border: OutlineInputBorder(
+          borderRadius: BorderRadius.circular(14),
+          borderSide: BorderSide.none,
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     return AlertDialog(
       scrollable: true,
+      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
       title: Text(widget.payment == null ? 'Add payment' : 'Edit payment'),
       content: Form(
         key: _form,
@@ -319,8 +516,7 @@ class _PaymentDialogState extends State<_PaymentDialog> {
               maxLength: 80,
               textCapitalization: TextCapitalization.sentences,
               textInputAction: TextInputAction.next,
-              decoration: const InputDecoration(
-                labelText: 'Bill name',
+              decoration: _fieldDecoration('Bill name').copyWith(
                 hintText: 'Credit card bill',
                 counterText: '',
               ),
@@ -336,10 +532,7 @@ class _PaymentDialogState extends State<_PaymentDialog> {
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
               ],
-              decoration: const InputDecoration(
-                labelText: 'Amount',
-                prefixText: '₹ ',
-              ),
+              decoration: _fieldDecoration('Amount').copyWith(prefixText: '₹ '),
               validator: (value) => _parseAmount(value ?? '') == null
                   ? 'Enter an amount with up to 2 decimal places'
                   : null,

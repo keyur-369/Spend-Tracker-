@@ -42,6 +42,8 @@ class AppLockService {
   static bool _allowScreenshots = false;
   static bool _hideWidgetAmounts = false;
   static DateTime? _pausedAt;
+  static int _settingsPinFailures = 0;
+  static DateTime? _settingsPinRetryAt;
 
   static bool get isEnabled => _enabled;
   static int get timeoutSeconds => _timeoutSec;
@@ -88,6 +90,29 @@ class AppLockService {
     return _hashPin(salt, pin) == storedHash;
   }
 
+  static Future<({bool verified, int waitSeconds})> verifySettingsPin(
+    String pin,
+  ) async {
+    final remaining = _settingsPinRetryAt?.difference(DateTime.now());
+    if (remaining != null && remaining > Duration.zero) {
+      return (
+        verified: false,
+        waitSeconds: (remaining.inMilliseconds / 1000).ceil()
+      );
+    }
+    if (await verifyPin(pin)) {
+      _settingsPinFailures = 0;
+      _settingsPinRetryAt = null;
+      return (verified: true, waitSeconds: 0);
+    }
+    if (++_settingsPinFailures >= 5) {
+      _settingsPinFailures = 0;
+      _settingsPinRetryAt = DateTime.now().add(const Duration(seconds: 30));
+      return (verified: false, waitSeconds: 30);
+    }
+    return (verified: false, waitSeconds: 0);
+  }
+
   static Future<void> setEnabled(bool value) async {
     final prefs = await SharedPreferences.getInstance();
     _enabled = value;
@@ -100,6 +125,8 @@ class AppLockService {
       }
     } else {
       locked.value = false;
+      _settingsPinFailures = 0;
+      _settingsPinRetryAt = null;
       await _secureStorage.delete(key: _keySalt);
       await _secureStorage.delete(key: _keyHash);
     }
