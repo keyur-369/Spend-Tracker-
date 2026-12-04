@@ -10,6 +10,8 @@ import 'package:quick_actions/quick_actions.dart';
 import 'app_lock_service.dart';
 import 'db.dart';
 import 'firebase_sync.dart';
+import 'future_payments.dart';
+import 'future_payments_screen.dart';
 import 'login_screen.dart';
 import 'messages.dart';
 import 'month_report.dart';
@@ -55,6 +57,8 @@ IconData _remarkIcon(String remark) {
   }
 }
 
+enum _AccountAction { monthReport, settings, signOut }
+
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key});
 
@@ -78,6 +82,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   List<Rec> _untagged = [];
   List<Rec> _all = [];
   List<Rec> _bankBalances = [];
+  List<FuturePayment> _futurePayments = [];
 
   @override
   void initState() {
@@ -87,6 +92,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (mounted) unawaited(updateHomeWidget());
     });
     _syncCloud();
+    unawaited(_loadFuturePayments());
     _initShortcuts();
     // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
     // _init();
@@ -188,6 +194,30 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
+  Future<void> _loadFuturePayments() async {
+    final owner = CloudSync.uid;
+    if (owner == null) return;
+    try {
+      final payments = await FuturePayments.list(owner);
+      if (!mounted || CloudSync.uid != owner) return;
+      setState(() => _futurePayments = payments);
+      if (await FuturePayments.notificationsEnabled()) {
+        await FuturePayments.schedule(owner, payments);
+      }
+    } catch (error) {
+      debugPrint('Couldn’t load future payments: $error');
+    }
+  }
+
+  Future<void> _openFuturePayments() async {
+    final owner = CloudSync.uid;
+    if (owner == null) return;
+    await Navigator.of(context).push<void>(
+      MaterialPageRoute(builder: (_) => FuturePaymentsScreen(owner: owner)),
+    );
+    if (mounted) await _loadFuturePayments();
+  }
+
   @override
   void dispose() {
     WidgetsBinding.instance.removeObserver(this);
@@ -203,6 +233,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       _load();
       _syncCloud();
+      unawaited(_loadFuturePayments());
     }
   }
 
@@ -707,42 +738,36 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(height: 12),
-              DropdownButtonFormField<String>(
-                initialValue: paymentType,
-                decoration: InputDecoration(
-                  labelText: 'Payment type',
-                  filled: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
+              Column(
+                crossAxisAlignment: CrossAxisAlignment.stretch,
+                children: [
+                  Text(
+                    'Payment type',
+                    style: Theme.of(ctx).textTheme.bodySmall,
                   ),
-                ),
-                borderRadius: BorderRadius.circular(14),
-                items: const [
-                  DropdownMenuItem(
-                    value: 'cash',
-                    child: Row(
-                      children: [
-                        Icon(Icons.payments_outlined, size: 18),
-                        SizedBox(width: 8),
-                        Text('Cash'),
-                      ],
-                    ),
-                  ),
-                  DropdownMenuItem(
-                    value: 'online',
-                    child: Row(
-                      children: [
-                        Icon(Icons.qr_code_rounded, size: 18),
-                        SizedBox(width: 8),
-                        Text('Online'),
-                      ],
-                    ),
+                  const SizedBox(height: 4),
+                  SegmentedButton<String>(
+                    expandedInsets: EdgeInsets.zero,
+                    showSelectedIcon: false,
+                    segments: const [
+                      ButtonSegment(
+                        value: 'cash',
+                        label: Text('Cash'),
+                        icon: Icon(Icons.payments_outlined, size: 16),
+                      ),
+                      ButtonSegment(
+                        value: 'online',
+                        label: Text('Online'),
+                        icon: Icon(Icons.qr_code_rounded, size: 16),
+                      ),
+                    ],
+                    selected: {paymentType},
+                    onSelectionChanged: (selection) {
+                      FocusScope.of(ctx).unfocus();
+                      setS(() => paymentType = selection.single);
+                    },
                   ),
                 ],
-                onChanged: (v) {
-                  if (v != null) setS(() => paymentType = v);
-                },
               ),
               if (inlineError != null) ...[
                 const SizedBox(height: 10),
@@ -812,116 +837,123 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // ---------- build ----------
 
-  void _showAccountMenu() {
-    debugPrint('DIAG_ACCOUNT_TAPPED');
-    final scheme = Theme.of(context).colorScheme;
+  Future<void> _showAccountMenu() async {
     final user = CloudSync.currentUser;
-    final title = (user?.displayName?.trim().isNotEmpty ?? false)
-        ? user!.displayName!
-        : (user?.email ?? user?.phoneNumber ?? 'Signed in');
-    final syncFailed = CloudSync.state == SyncState.failed ||
-        CloudSync.state == SyncState.offline;
+    final name = user?.displayName?.trim();
+    final contacts = [
+      user?.email,
+      user?.phoneNumber,
+    ].whereType<String>().where((contact) => contact.isNotEmpty);
 
-    showModalBottomSheet<void>(
+    final action = await showModalBottomSheet<_AccountAction>(
       context: context,
-      useRootNavigator: true,
+      useSafeArea: true,
       isScrollControlled: true,
       showDragHandle: true,
-      builder: (ctx) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          crossAxisAlignment: CrossAxisAlignment.start,
-          children: [
-            Padding(
-              padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Text(
-                    title,
-                    style: TextStyle(
-                      fontSize: 16,
-                      fontWeight: FontWeight.w700,
-                      color: scheme.onSurface,
-                    ),
-                  ),
-                  if ((user?.displayName?.trim().isNotEmpty ?? false) &&
-                      (user?.email != null || user?.phoneNumber != null))
-                    Text(
-                      user?.email ?? user?.phoneNumber ?? '',
-                      style: TextStyle(
-                        fontSize: 13,
-                        color: scheme.onSurfaceVariant,
+      builder: (sheetContext) {
+        final theme = Theme.of(sheetContext);
+        final scheme = theme.colorScheme;
+        return SafeArea(
+          top: false,
+          child: SingleChildScrollView(
+            padding: const EdgeInsets.only(bottom: 8),
+            child: ValueListenableBuilder<SyncState>(
+              valueListenable: CloudSync.syncState,
+              builder: (context, state, child) {
+                final syncing = state == SyncState.syncing;
+                final syncFailed =
+                    state == SyncState.failed || state == SyncState.offline;
+                return Column(
+                  mainAxisSize: MainAxisSize.min,
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Padding(
+                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                      child: Column(
+                        crossAxisAlignment: CrossAxisAlignment.start,
+                        children: [
+                          Text(
+                            name == null || name.isEmpty ? 'Account' : name,
+                            style: theme.textTheme.titleMedium,
+                          ),
+                          for (final contact in contacts) Text(contact),
+                          const SizedBox(height: 4),
+                          Semantics(
+                            liveRegion: true,
+                            child: Text(
+                              state == SyncState.offline
+                                  ? 'Offline'
+                                  : CloudSync.statusText,
+                              style: theme.textTheme.bodySmall?.copyWith(
+                                color: syncFailed
+                                    ? scheme.error
+                                    : scheme.onSurfaceVariant,
+                              ),
+                            ),
+                          ),
+                        ],
                       ),
                     ),
-                  const SizedBox(height: 4),
-                  Text(
-                    _syncing ? 'Syncing...' : CloudSync.statusText,
-                    style: TextStyle(
-                      fontSize: 12,
-                      fontWeight:
-                          syncFailed ? FontWeight.w600 : FontWeight.w400,
-                      color:
-                          syncFailed ? scheme.error : scheme.onSurfaceVariant,
+                    const Divider(height: 1),
+                    ListTile(
+                      leading: syncing
+                          ? const SizedBox.square(
+                              dimension: 20,
+                              child: CircularProgressIndicator(strokeWidth: 2),
+                            )
+                          : const Icon(Icons.sync_rounded),
+                      title: const Text('Sync now'),
+                      onTap: syncing ? null : () => _syncCloud(manual: true),
                     ),
-                  ),
-                ],
-              ),
-            ),
-            const Divider(height: 1),
-            ListTile(
-              enabled: !_syncing,
-              leading: _syncing
-                  ? const SizedBox(
-                      width: 20,
-                      height: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.sync_rounded),
-              title: Text(
-                _syncing
-                    ? 'Syncing...'
-                    : (syncFailed ? 'Tap to retry sync' : 'Sync now'),
-              ),
-              onTap: () {
-                Navigator.pop(ctx);
-                _syncCloud(manual: true);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.summarize_outlined),
-              title: const Text('Month report'),
-              onTap: () {
-                Navigator.pop(ctx);
-                _openMonthReport(_month);
-              },
-            ),
-            ListTile(
-              leading: const Icon(Icons.settings_outlined),
-              title: const Text('Settings'),
-              onTap: () {
-                Navigator.pop(ctx);
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) => SettingsScreen(selectedMonth: _month),
-                  ),
+                    ListTile(
+                      leading: const Icon(Icons.summarize_outlined),
+                      title: const Text('Month report'),
+                      onTap: () => Navigator.pop(
+                        sheetContext,
+                        _AccountAction.monthReport,
+                      ),
+                    ),
+                    ListTile(
+                      leading: const Icon(Icons.settings_outlined),
+                      title: const Text('Settings'),
+                      onTap: () => Navigator.pop(
+                        sheetContext,
+                        _AccountAction.settings,
+                      ),
+                    ),
+                    ListTile(
+                      leading: Icon(Icons.logout_rounded, color: scheme.error),
+                      title: Text(
+                        'Sign out',
+                        style: TextStyle(color: scheme.error),
+                      ),
+                      onTap: () => Navigator.pop(
+                        sheetContext,
+                        _AccountAction.signOut,
+                      ),
+                    ),
+                  ],
                 );
               },
             ),
-            ListTile(
-              leading: Icon(Icons.logout_rounded, color: _red),
-              title: Text('Sign out', style: TextStyle(color: _red)),
-              onTap: () {
-                Navigator.pop(ctx);
-                _signOut();
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+          ),
+        );
+      },
     );
+    if (!mounted || action == null) return;
+
+    switch (action) {
+      case _AccountAction.monthReport:
+        await _openMonthReport(_month);
+      case _AccountAction.settings:
+        await Navigator.of(context).push<void>(
+          MaterialPageRoute(
+            builder: (_) => SettingsScreen(selectedMonth: _month),
+          ),
+        );
+      case _AccountAction.signOut:
+        await _signOut();
+    }
   }
 
   @override
@@ -1269,6 +1301,26 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
         children: [
           _heroCard(),
+          if (isCurrentMonth) ...[
+            const SizedBox(height: 12),
+            Card(
+              margin: EdgeInsets.zero,
+              child: ListTile(
+                leading: const Icon(Icons.event_note_outlined),
+                title: const Text('Future Payments'),
+                subtitle: Text(
+                  'Due in ${DateFormat('MMMM').format(FuturePayment.nextMonth(now))}',
+                ),
+                trailing: Text(
+                  FuturePayment.formatAmount(
+                    FuturePayment.nextMonthTotal(_futurePayments, now),
+                  ),
+                  style: Theme.of(context).textTheme.titleMedium,
+                ),
+                onTap: _openFuturePayments,
+              ),
+            ),
+          ],
           if (reportMonth != null && _all.isNotEmpty) ...[
             const SizedBox(height: 12),
             Card(

@@ -30,7 +30,7 @@ class DB {
     final path = join(await getDatabasesPath(), 'spend.db');
     return openDatabase(
       path,
-      version: 3,
+      version: 4,
       onCreate: (d, _) async {
         await d.execute('''CREATE TABLE txns(
           ref TEXT PRIMARY KEY,
@@ -49,6 +49,7 @@ class DB {
           opening REAL NOT NULL,
           closing REAL NOT NULL,
           PRIMARY KEY (account_key, month))''');
+        await _createFuturePayments(d);
       },
       onUpgrade: (d, oldVersion, _) async {
         if (oldVersion < 2) {
@@ -67,9 +68,22 @@ class DB {
             await d.execute('ALTER TABLE txns ADD COLUMN account_key TEXT');
           }
         }
+        if (oldVersion < 4) await _createFuturePayments(d);
       },
     );
   }
+
+  static Future<void> _createFuturePayments(Database d) => d.execute('''
+    CREATE TABLE future_payments (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      owner_uid TEXT NOT NULL,
+      name TEXT NOT NULL,
+      amount_paise INTEGER NOT NULL CHECK (amount_paise > 0),
+      due_day INTEGER NOT NULL,
+      paid INTEGER NOT NULL DEFAULT 0,
+      reminded INTEGER NOT NULL DEFAULT 0
+    )
+  ''');
 
   static String _norm(String s) => s.trim().toLowerCase();
 

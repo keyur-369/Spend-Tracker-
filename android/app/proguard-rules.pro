@@ -7,3 +7,8 @@
 -keepclassmembers class * extends androidx.room.RoomDatabase {
     public <init>();
 }
+
+# Firebase discovers App Check registrars by name and calls their no-arg constructors.
+-keep class com.google.firebase.appcheck.** implements com.google.firebase.components.ComponentRegistrar {
+    <init>();
+}

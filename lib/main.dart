@@ -8,18 +8,12 @@ import 'app_lock_service.dart';
 import 'lock_screen.dart';
 import 'splash_screen.dart';
 
-Future<void> main() async {
+void main() {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) {
     debugPrint('DIAG_FLUTTER_ERR: ${details.exceptionAsString()}');
     debugPrint('${details.stack}');
   };
-  await Firebase.initializeApp();
-  await FirebaseAppCheck.instance.activate(
-    androidProvider:
-        kDebugMode ? AndroidProvider.debug : AndroidProvider.playIntegrity,
-  );
-  await AppLockService.init();
   runApp(const MyApp());
 }
 
@@ -31,22 +25,85 @@ class MyApp extends StatefulWidget {
 }
 
 class _MyAppState extends State<MyApp> {
+  static const _startupStepTimeout = Duration(seconds: 15);
   final _navigatorKey = GlobalKey<NavigatorState>();
+  late Future<void> _startup;
+
+  @override
+  void initState() {
+    super.initState();
+    _startup = _initialize();
+  }
+
+  Future<void> _initialize() async {
+    // Draw a Flutter frame before waiting for native plugin initialization.
+    await WidgetsBinding.instance.endOfFrame;
+    try {
+      await Firebase.initializeApp().timeout(_startupStepTimeout);
+      await FirebaseAppCheck.instance
+          .activate(
+            androidProvider: kDebugMode
+                ? AndroidProvider.debug
+                : AndroidProvider.playIntegrity,
+          )
+          .timeout(_startupStepTimeout);
+      await AppLockService.init().timeout(_startupStepTimeout);
+    } catch (error, stackTrace) {
+      debugPrint('Spend Tracker startup failed: $error\n$stackTrace');
+      rethrow;
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
-    return MaterialApp(
-      navigatorKey: _navigatorKey,
-      title: 'Spend Tracker',
-      debugShowCheckedModeBanner: false,
-      theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
-      builder: (context, child) {
-        return _AppLockGate(
+    return FutureBuilder<void>(
+      future: _startup,
+      builder: (context, snapshot) {
+        final finished = snapshot.connectionState == ConnectionState.done;
+        final ready = finished && !snapshot.hasError;
+        return MaterialApp(
           navigatorKey: _navigatorKey,
-          child: child ?? const SizedBox.shrink(),
+          title: 'Spend Tracker',
+          debugShowCheckedModeBanner: false,
+          theme: ThemeData(colorSchemeSeed: Colors.teal, useMaterial3: true),
+          builder: ready
+              ? (context, child) => _AppLockGate(
+                    navigatorKey: _navigatorKey,
+                    child: child ?? const SizedBox.shrink(),
+                  )
+              : null,
+          home: ready
+              ? const SplashScreen()
+              : Scaffold(
+                  body: SafeArea(
+                    child: Center(
+                      child: Column(
+                        mainAxisSize: MainAxisSize.min,
+                        children: [
+                          if (finished) ...[
+                            const Text('Couldn’t start Spend Tracker'),
+                            const SizedBox(height: 12),
+                            FilledButton(
+                              onPressed: () {
+                                final startup = _initialize();
+                                setState(() {
+                                  _startup = startup;
+                                });
+                              },
+                              child: const Text('Retry'),
+                            ),
+                          ] else ...[
+                            const CircularProgressIndicator(),
+                            const SizedBox(height: 16),
+                            const Text('Starting Spend Tracker…'),
+                          ],
+                        ],
+                      ),
+                    ),
+                  ),
+                ),
         );
       },
-      home: const SplashScreen(),
     );
   }
 }
@@ -61,7 +118,8 @@ class _AppLockGate extends StatefulWidget {
   State<_AppLockGate> createState() => _AppLockGateState();
 }
 
-class _AppLockGateState extends State<_AppLockGate> with WidgetsBindingObserver {
+class _AppLockGateState extends State<_AppLockGate>
+    with WidgetsBindingObserver {
   @override
   void initState() {
     super.initState();
@@ -96,7 +154,10 @@ class _AppLockGateState extends State<_AppLockGate> with WidgetsBindingObserver 
             widget.child,
             if (locked && signedIn)
               Positioned.fill(
-                child: LockScreen(navigatorKey: widget.navigatorKey),
+                // The lock overlay has its own Navigator alongside the app's.
+                child: HeroControllerScope.none(
+                  child: LockScreen(navigatorKey: widget.navigatorKey),
+                ),
               ),
           ],
         );

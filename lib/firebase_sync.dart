@@ -3,11 +3,13 @@ import 'dart:io';
 
 import 'package:cloud_firestore/cloud_firestore.dart';
 import 'package:firebase_auth/firebase_auth.dart';
+import 'package:flutter/foundation.dart';
 import 'package:google_sign_in/google_sign_in.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'app_lock_service.dart';
 import 'db.dart';
+import 'future_payments.dart';
 import 'messages.dart';
 import 'widget_sync.dart';
 
@@ -25,7 +27,11 @@ class CloudSync {
   static final _auth = FirebaseAuth.instance;
   static final _firestore = FirebaseFirestore.instance;
 
-  static SyncState state = SyncState.idle;
+  static final _syncState = ValueNotifier(SyncState.idle);
+
+  static ValueListenable<SyncState> get syncState => _syncState;
+  static SyncState get state => _syncState.value;
+  static set state(SyncState value) => _syncState.value = value;
   static DateTime? lastSyncedAt;
 
   static final Map<String, Map<String, Object?>> _pendingTxns = {};
@@ -145,6 +151,7 @@ class CloudSync {
       await GoogleSignIn().signOut();
     } catch (_) {}
     await _auth.signOut();
+    await FuturePayments.signOut();
 
     _pendingTxns.clear();
     _pendingDeletes.clear();
