@@ -2,4 +2,8 @@
 <resources>
     <string name="widget_description">View this month\'s spent and received totals, top spending remark, and quick-add entries.</string>
     <string name="minimal_widget_description">Minimal transparent widget showing this month\'s Spent (red) and Received (green) totals.</string>
+    <string name="display_widget_description">Dark rounded card displaying this month\'s Spent and Received totals.</string>
+    <string name="resizable_widget_description">Compact Spent and Received widget that freely resizes from 1x1 up to any size.</string>
+    <string name="spend_only_widget_description">Compact 1x1 pill showing only this month\'s Spent amount in red.</string>
+    <string name="received_only_widget_description">Compact 1x1 pill showing only this month\'s Received amount in green.</string>
 </resources>

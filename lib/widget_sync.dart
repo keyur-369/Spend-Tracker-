@@ -6,6 +6,14 @@ import 'db.dart';
 const _widgetProvider = 'com.example.spend_tracker.SpendWidgetProvider';
 const _miniWidgetProvider =
     'com.example.spend_tracker.SpendMiniWidgetProvider';
+const _displayWidgetProvider =
+    'com.example.spend_tracker.SpendDisplayWidgetProvider';
+const _resizableWidgetProvider =
+    'com.example.spend_tracker.SpendResizableWidgetProvider';
+const _spendOnlyWidgetProvider =
+    'com.example.spend_tracker.SpendOnlyWidgetProvider';
+const _receivedOnlyWidgetProvider =
+    'com.example.spend_tracker.ReceivedOnlyWidgetProvider';
 
 final _widgetMoney =
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
@@ -51,6 +59,10 @@ Future<void> updateHomeWidget() async {
     await Future.wait([
       HomeWidget.updateWidget(qualifiedAndroidName: _widgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _miniWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _displayWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _resizableWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _spendOnlyWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _receivedOnlyWidgetProvider),
     ]);
   } catch (_) {
     // Ignore errors in unsupported environments or tests.

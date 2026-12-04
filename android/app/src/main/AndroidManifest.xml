@@ -55,6 +55,50 @@
                 android:name="android.appwidget.provider"
                 android:resource="@xml/spend_mini_widget_info" />
         </receiver>
+        <receiver
+            android:name="com.example.spend_tracker.SpendDisplayWidgetProvider"
+            android:exported="true"
+            android:label="Spend Display">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spend_display_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.example.spend_tracker.SpendResizableWidgetProvider"
+            android:exported="true"
+            android:label="Spend Custom">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spend_resizable_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.example.spend_tracker.SpendOnlyWidgetProvider"
+            android:exported="true"
+            android:label="Spend Only (1x1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/spend_only_widget_info" />
+        </receiver>
+        <receiver
+            android:name="com.example.spend_tracker.ReceivedOnlyWidgetProvider"
+            android:exported="true"
+            android:label="Received Only (1x1)">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/received_only_widget_info" />
+        </receiver>
         <!-- Don't delete the meta-data below.
              This is used by the Flutter tool to generate GeneratedPluginRegistrant.java -->
         <meta-data

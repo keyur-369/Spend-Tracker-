@@ -10,4 +10,9 @@
     <color name="widget_on_accent">#042F2E</color>
     <color name="widget_spent">#EF5350</color>
     <color name="widget_received">#66BB6A</color>
+    <color name="display_bg">#801A1A1A</color>
+    <color name="display_glow">#801F3A2A</color>
+    <color name="display_divider">#4DFFFFFF</color>
+    <color name="display_red">#FF5A5F</color>
+    <color name="display_green">#3DDC84</color>
 </resources>

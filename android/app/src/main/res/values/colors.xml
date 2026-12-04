@@ -11,4 +11,9 @@
     <color name="widget_on_accent">#FFFFFF</color>
     <color name="widget_spent">#D32F2F</color>
     <color name="widget_received">#2E7D32</color>
+    <color name="display_bg">#80F8FAFC</color>
+    <color name="display_glow">#80E6F4EE</color>
+    <color name="display_divider">#4D94A3B8</color>
+    <color name="display_red">#DC2626</color>
+    <color name="display_green">#16A34A</color>
 </resources>

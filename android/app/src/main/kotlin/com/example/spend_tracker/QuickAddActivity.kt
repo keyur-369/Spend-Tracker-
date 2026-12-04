@@ -233,7 +233,11 @@ class QuickAddActivity : Activity() {
         val manager = AppWidgetManager.getInstance(this)
         for (providerClass in listOf(
             SpendWidgetProvider::class.java,
-            SpendMiniWidgetProvider::class.java
+            SpendMiniWidgetProvider::class.java,
+            SpendDisplayWidgetProvider::class.java,
+            SpendResizableWidgetProvider::class.java,
+            SpendOnlyWidgetProvider::class.java,
+            ReceivedOnlyWidgetProvider::class.java
         )) {
             val ids = manager.getAppWidgetIds(ComponentName(this, providerClass))
             val updateIntent = Intent(this, providerClass).apply {
