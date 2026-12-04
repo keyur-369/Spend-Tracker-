@@ -14,6 +14,14 @@ const _spendOnlyWidgetProvider =
     'com.example.spend_tracker.SpendOnlyWidgetProvider';
 const _receivedOnlyWidgetProvider =
     'com.example.spend_tracker.ReceivedOnlyWidgetProvider';
+const _liquidPillWidgetProvider =
+    'com.example.spend_tracker.LiquidPillWidgetProvider';
+const _liquidCustomWidgetProvider =
+    'com.example.spend_tracker.LiquidCustomWidgetProvider';
+const _liquidSpentWidgetProvider =
+    'com.example.spend_tracker.LiquidSpentWidgetProvider';
+const _liquidReceivedWidgetProvider =
+    'com.example.spend_tracker.LiquidReceivedWidgetProvider';
 
 final _widgetMoney =
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
@@ -63,6 +71,11 @@ Future<void> updateHomeWidget() async {
       HomeWidget.updateWidget(qualifiedAndroidName: _resizableWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _spendOnlyWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _receivedOnlyWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _liquidPillWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _liquidCustomWidgetProvider),
+      HomeWidget.updateWidget(qualifiedAndroidName: _liquidSpentWidgetProvider),
+      HomeWidget.updateWidget(
+          qualifiedAndroidName: _liquidReceivedWidgetProvider),
     ]);
   } catch (_) {
     // Ignore errors in unsupported environments or tests.

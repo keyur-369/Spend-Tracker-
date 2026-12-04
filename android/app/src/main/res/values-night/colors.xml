@@ -12,6 +12,10 @@
     <color name="widget_received">#66BB6A</color>
     <color name="display_bg">#801A1A1A</color>
     <color name="display_glow">#801F3A2A</color>
+    <color name="liquid_bg">#4D1A2421</color>
+    <color name="liquid_glow">#331F3A2A</color>
+    <color name="display_glass_sheen">#24FFFFFF</color>
+    <color name="display_glass_border">#3DFFFFFF</color>
     <color name="display_divider">#4DFFFFFF</color>
     <color name="display_red">#FF5A5F</color>
     <color name="display_green">#3DDC84</color>

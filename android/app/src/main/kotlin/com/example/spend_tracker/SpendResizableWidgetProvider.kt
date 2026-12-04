@@ -13,7 +13,9 @@ import es.antonborri.home_widget.HomeWidgetProvider
 import java.text.NumberFormat
 import java.util.Locale
 
-class SpendResizableWidgetProvider : HomeWidgetProvider() {
+open class SpendResizableWidgetProvider : HomeWidgetProvider() {
+    protected open val standardLayout: Int get() = R.layout.spend_display_widget
+    protected open val compactLayout: Int get() = R.layout.spend_display_widget_compact
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -52,11 +54,7 @@ class SpendResizableWidgetProvider : HomeWidgetProvider() {
         val minWidth = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 110)
         val minHeight = options.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_HEIGHT, 48)
         val isCompact = minWidth < 155 || minHeight >= 88 && minWidth < 210
-        val layoutId = if (isCompact) {
-            R.layout.spend_display_widget_compact
-        } else {
-            R.layout.spend_display_widget
-        }
+        val layoutId = if (isCompact) compactLayout else standardLayout
 
         val spentText = formatCompactInr(widgetData.getString("spent", "₹0") ?: "₹0")
         val receivedText = formatCompactInr(widgetData.getString("received", "₹0") ?: "₹0")

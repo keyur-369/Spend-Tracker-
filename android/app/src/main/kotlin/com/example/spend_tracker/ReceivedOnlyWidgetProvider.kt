@@ -13,7 +13,8 @@ import es.antonborri.home_widget.HomeWidgetProvider
 import java.text.NumberFormat
 import java.util.Locale
 
-class ReceivedOnlyWidgetProvider : HomeWidgetProvider() {
+open class ReceivedOnlyWidgetProvider : HomeWidgetProvider() {
+    protected open val widgetLayout: Int get() = R.layout.received_only_widget
     override fun onUpdate(
         context: Context,
         appWidgetManager: AppWidgetManager,
@@ -58,7 +59,7 @@ class ReceivedOnlyWidgetProvider : HomeWidgetProvider() {
             else -> (base - 4f).coerceAtLeast(11f)
         }
 
-        val views = RemoteViews(context.packageName, R.layout.received_only_widget).apply {
+        val views = RemoteViews(context.packageName, widgetLayout).apply {
             setTextViewText(R.id.single_amount, text)
             setTextViewTextSize(R.id.single_amount, TypedValue.COMPLEX_UNIT_SP, sizeSp)
             setOnClickPendingIntent(

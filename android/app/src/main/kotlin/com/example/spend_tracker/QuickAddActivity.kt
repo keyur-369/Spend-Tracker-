@@ -237,7 +237,11 @@ class QuickAddActivity : Activity() {
             SpendDisplayWidgetProvider::class.java,
             SpendResizableWidgetProvider::class.java,
             SpendOnlyWidgetProvider::class.java,
-            ReceivedOnlyWidgetProvider::class.java
+            ReceivedOnlyWidgetProvider::class.java,
+            LiquidPillWidgetProvider::class.java,
+            LiquidCustomWidgetProvider::class.java,
+            LiquidSpentWidgetProvider::class.java,
+            LiquidReceivedWidgetProvider::class.java
         )) {
             val ids = manager.getAppWidgetIds(ComponentName(this, providerClass))
             val updateIntent = Intent(this, providerClass).apply {
