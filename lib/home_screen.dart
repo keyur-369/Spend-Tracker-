@@ -19,6 +19,7 @@ import 'month_report.dart';
 import 'pdf_importer.dart';
 import 'settings_screen.dart';
 import 'sms_parser.dart';
+import 'supabase_backup.dart';
 import 'widget_sync.dart';
 // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
 // import 'sync.dart';
@@ -76,6 +77,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   final _txnsKey = GlobalKey();
   StreamSubscription<Uri?>? _widgetClickSub;
   bool _addDialogOpen = false;
+  bool _selectingEntries = false;
+  bool _deletingEntries = false;
+  final _selectedEntries = <String>{};
   bool _shortcutsReady = false;
   bool _openedFromShortcut = false;
   bool _guideChecked = false;
@@ -103,6 +107,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       unawaited(_maybeShowGuide());
     });
     _syncCloud();
+    SupabaseBackup.schedulePending();
     unawaited(_loadFuturePayments());
     unawaited(_initShortcuts().whenComplete(() {
       _shortcutsReady = true;
@@ -318,6 +323,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     } else if (state == AppLifecycleState.resumed) {
       _load();
       _syncCloud();
+      SupabaseBackup.schedulePending();
       unawaited(_loadFuturePayments());
     }
   }
@@ -682,6 +688,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         _byRemark = byRemark;
         _untagged = untagged;
         _all = all;
+        _selectedEntries.retainAll(all.map((row) => row['ref'] as String));
         _bankBalances = balances;
         _loading = false;
       });
@@ -897,14 +904,35 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _load();
   }
 
-  Future<void> _confirmDelete(Rec t) async {
+  void _toggleEntry(String ref) {
+    if (_deletingEntries) return;
+    setState(() {
+      _selectingEntries = true;
+      if (!_selectedEntries.add(ref)) _selectedEntries.remove(ref);
+    });
+  }
+
+  void _stopSelectingEntries() {
+    if (_deletingEntries) return;
+    setState(() {
+      _selectingEntries = false;
+      _selectedEntries.clear();
+    });
+  }
+
+  Future<void> _confirmDeleteEntries() async {
+    if (_deletingEntries || _selectedEntries.isEmpty) return;
+    final refs = _selectedEntries.toList();
+    final count = refs.length;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
         icon: Icon(Icons.delete_outline_rounded, color: _red),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-        title: const Text('Delete this entry?'),
-        content: Text('${_amount(t['amount'])} - ${t['party']}'),
+        title:
+            Text(count == 1 ? 'Delete this entry?' : 'Delete $count entries?'),
+        content: const Text(
+            'The selected entries will also be removed from your synced data.'),
         actions: [
           TextButton(
               onPressed: () => Navigator.pop(ctx, false),
@@ -916,9 +944,20 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ],
       ),
     );
-    if (ok == true) {
-      await DB.delete(t['ref'] as String);
+    if (ok != true || !mounted) return;
+    setState(() => _deletingEntries = true);
+    try {
+      await DB.deleteEntries(refs);
       await _load();
+      if (!mounted) return;
+      setState(() {
+        _selectingEntries = false;
+        _selectedEntries.clear();
+      });
+    } catch (_) {
+      _showSnack('Could not delete the selected entries. Try again.');
+    } finally {
+      if (mounted) setState(() => _deletingEntries = false);
     }
   }
 
@@ -1112,8 +1151,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final now = DateTime.now();
     final canNext = _month.isBefore(DateTime(now.year, now.month));
     final scheme = Theme.of(context).colorScheme;
-    return Scaffold(
-      appBar: AppBar(
+    final page = Scaffold(
+      appBar: _selectingEntries ? _entrySelectionBar() : AppBar(
         centerTitle: true,
         scrolledUnderElevation: 0,
         leading: IconButton(
@@ -1183,19 +1222,45 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             const _HomeSkeleton()
           else
             _unifiedScreen(),
-          Positioned(
-            left: 16,
-            right: 16,
-            bottom: 20,
-            child: SafeArea(
-              top: false,
-              child: _floatingBottomBar(),
+          if (!_selectingEntries)
+            Positioned(
+              left: 16,
+              right: 16,
+              bottom: 20,
+              child: SafeArea(
+                top: false,
+                child: _floatingBottomBar(),
+              ),
             ),
-          ),
         ],
       ),
     );
+    return PopScope(
+      canPop: !_selectingEntries,
+      onPopInvokedWithResult: (didPop, _) {
+        if (!didPop && _selectingEntries) _stopSelectingEntries();
+      },
+      child: page,
+    );
   }
+
+  AppBar _entrySelectionBar() => AppBar(
+        leading: IconButton(
+          tooltip: 'Cancel selection',
+          onPressed: _deletingEntries ? null : _stopSelectingEntries,
+          icon: const Icon(Icons.close),
+        ),
+        title: Text('${_selectedEntries.length} selected'),
+        actions: [
+          IconButton(
+            tooltip: 'Delete selected entries',
+            onPressed: _selectedEntries.isEmpty || _deletingEntries
+                ? null
+                : _confirmDeleteEntries,
+            icon: const Icon(Icons.delete_outline_rounded),
+          ),
+        ],
+      );
 
   Widget _floatingBottomBar() {
     final scheme = Theme.of(context).colorScheme;
@@ -1543,13 +1608,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                       label: Text('${_cap(remark)} ${_amount(r['total'])}'),
                       shape: RoundedRectangleBorder(
                           borderRadius: BorderRadius.circular(14)),
-                      onSelected: (_) {
-                        HapticFeedback.heavyImpact();
-                        setState(() {
-                          _selectedRemark = selected ? null : remark;
-                          if (_selectedRemark != null) _filter = 'all';
-                        });
-                      },
+                      onSelected: _selectingEntries
+                          ? null
+                          : (_) {
+                              HapticFeedback.heavyImpact();
+                              setState(() {
+                                _selectedRemark = selected ? null : remark;
+                                if (_selectedRemark != null) _filter = 'all';
+                              });
+                            },
                     );
                   },
                 ),
@@ -1710,6 +1777,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   Widget _unifiedTxnCard(Rec t) {
     final scheme = Theme.of(context).colorScheme;
+    final ref = t['ref'] as String;
+    final checked = _selectedEntries.contains(ref);
     final type = t['type'] as String;
     final isSelf = type == 'self';
     final debit = type == 'debit';
@@ -1736,23 +1805,34 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       ),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
-        onTap: isSelf
-            ? null
-            : () => _tag(party, initial: hasRemark ? remark : null),
-        onLongPress: () => _confirmDelete(t),
+        selected: checked,
+        selectedTileColor: scheme.primaryContainer,
+        onTap: _selectingEntries
+            ? () => _toggleEntry(ref)
+            : isSelf
+                ? null
+                : () => _tag(party, initial: hasRemark ? remark : null),
+        onLongPress: _selectingEntries ? null : () => _toggleEntry(ref),
         contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: CircleAvatar(
-          backgroundColor: color.withValues(alpha: 0.12),
-          child: Icon(
-            isSelf
-                ? Icons.swap_horiz_rounded
-                : hasRemark
-                    ? _remarkIcon(remark)
-                    : (debit ? Icons.arrow_upward : Icons.arrow_downward),
-            color: color,
-            size: 20,
-          ),
-        ),
+        leading: _selectingEntries
+            ? Checkbox(
+                value: checked,
+                semanticLabel:
+                    'Select ${isSelf ? 'self transfer' : (remark?.isNotEmpty == true ? remark : party)}, ${_amount(t['amount'])}, $dateLabel',
+                onChanged: _deletingEntries ? null : (_) => _toggleEntry(ref),
+              )
+            : CircleAvatar(
+                backgroundColor: color.withValues(alpha: 0.12),
+                child: Icon(
+                  isSelf
+                      ? Icons.swap_horiz_rounded
+                      : hasRemark
+                          ? _remarkIcon(remark)
+                          : (debit ? Icons.arrow_upward : Icons.arrow_downward),
+                  color: color,
+                  size: 20,
+                ),
+              ),
         title: isSelf
             ? const Text(
                 'Self Transfer',

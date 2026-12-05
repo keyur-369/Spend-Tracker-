@@ -1,5 +1,6 @@
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
+import 'package:intl/intl.dart';
 
 import 'app_lock_service.dart';
 import 'firebase_sync.dart';
@@ -7,6 +8,7 @@ import 'home_guide.dart';
 import 'lock_screen.dart';
 import 'messages.dart';
 import 'month_report.dart';
+import 'supabase_backup.dart';
 import 'widget_sync.dart';
 
 /// Unified Settings screen for App Lock, Privacy, and future app options.
@@ -27,6 +29,7 @@ class SettingsScreen extends StatefulWidget {
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
   bool _syncing = false;
+  bool _uploadingBackup = false;
   final _guideAnchors = {
     for (final target in HomeGuideTarget.values) target: GlobalKey(),
   };
@@ -184,7 +187,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   }
 
   Future<void> _syncNow() async {
-    if (_syncing) return;
+    if (_syncing || _uploadingBackup) return;
     setState(() => _syncing = true);
     final res = await CloudSync.syncAll();
     if (!mounted) return;
@@ -198,132 +201,269 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
+  Future<void> _uploadBackup() async {
+    if (_uploadingBackup || _syncing) return;
+    setState(() => _uploadingBackup = true);
+    final result = await SupabaseBackup.upload();
+    if (!mounted) return;
+    setState(() => _uploadingBackup = false);
+    _showSnack(result);
+  }
+
   @override
   Widget build(BuildContext context) {
-    final cs = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
     final lockEnabled = AppLockService.isEnabled;
     final timeoutLabel =
         _timeoutOptions[AppLockService.timeoutSeconds] ?? 'Immediately';
+    final reportMonth = DateFormat.yMMMM().format(widget.selectedMonth);
 
-    final rows = <Widget>[
-      _SectionHeader(title: 'Security & privacy', color: cs.primary),
-      SwitchListTile(
-        key: _guideAnchors[HomeGuideTarget.appLock],
-        secondary: const Icon(Icons.lock_outline_rounded),
-        title: const Text('App lock'),
-        subtitle: const Text(
-          'Require biometrics, device PIN, or app PIN to open',
-        ),
-        value: lockEnabled,
-        onChanged: _busy || widget.guided ? null : _toggleAppLock,
-      ),
-      if (lockEnabled || widget.guided) ...[
-        ListTile(
-          key: _guideAnchors[HomeGuideTarget.autoLock],
-          leading: const Icon(Icons.timer_outlined),
-          title: const Text('Auto-lock after'),
-          subtitle: Text(timeoutLabel),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: widget.guided ? null : _pickTimeout,
-        ),
-        ListTile(
-          key: _guideAnchors[HomeGuideTarget.changePin],
-          leading: const Icon(Icons.pin_outlined),
-          title: const Text('Change PIN'),
-          subtitle: const Text('Update your 4-digit fallback PIN'),
-          trailing: const Icon(Icons.chevron_right_rounded),
-          onTap: _busy || widget.guided ? null : _changePin,
-        ),
-        SwitchListTile(
-          key: _guideAnchors[HomeGuideTarget.screenshots],
-          secondary: const Icon(Icons.screenshot_outlined),
-          title: const Text('Allow screenshots'),
-          subtitle: const Text(
-            'Off hides app preview in recent apps and blocks screenshots',
+    final sections = [
+      _SettingsSection(
+        title: 'Security & privacy',
+        rows: [
+          SwitchListTile(
+            key: _guideAnchors[HomeGuideTarget.appLock],
+            secondary: _SettingsIcon(
+              lockEnabled
+                  ? Icons.lock_outline_rounded
+                  : Icons.lock_open_rounded,
+              highlighted: true,
+            ),
+            title: const Text('App lock'),
+            subtitle: const Text('Biometrics, device lock, or PIN'),
+            value: lockEnabled,
+            onChanged: _busy || widget.guided ? null : _toggleAppLock,
           ),
-          value: AppLockService.allowScreenshots,
-          onChanged: widget.guided ? null : _toggleScreenshots,
-        ),
-      ],
-      SwitchListTile(
-        key: _guideAnchors[HomeGuideTarget.widgetAmounts],
-        secondary: const Icon(Icons.widgets_outlined),
-        title: const Text('Hide amounts on widgets'),
-        subtitle: const Text('Show ₹ •••• instead of totals on home widgets'),
-        value: AppLockService.hideWidgetAmounts,
-        onChanged: widget.guided ? null : _toggleHideWidgetAmounts,
+          if (lockEnabled || widget.guided) ...[
+            ListTile(
+              key: _guideAnchors[HomeGuideTarget.autoLock],
+              leading: const _SettingsIcon(Icons.timer_outlined),
+              title: const Text('Auto-lock after'),
+              subtitle: Text(timeoutLabel),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: widget.guided ? null : _pickTimeout,
+            ),
+            ListTile(
+              key: _guideAnchors[HomeGuideTarget.changePin],
+              leading: const _SettingsIcon(Icons.pin_outlined),
+              title: const Text('Change PIN'),
+              subtitle: const Text('Update your 4-digit fallback PIN'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: _busy || widget.guided ? null : _changePin,
+            ),
+            SwitchListTile(
+              key: _guideAnchors[HomeGuideTarget.screenshots],
+              secondary: const _SettingsIcon(Icons.screenshot_outlined),
+              title: const Text('Allow screenshots'),
+              subtitle: const Text('Also controls the recent apps preview'),
+              value: AppLockService.allowScreenshots,
+              onChanged: widget.guided ? null : _toggleScreenshots,
+            ),
+          ],
+          SwitchListTile(
+            key: _guideAnchors[HomeGuideTarget.widgetAmounts],
+            secondary: const _SettingsIcon(Icons.widgets_outlined),
+            title: const Text('Hide widget amounts'),
+            subtitle: const Text('Mask home screen totals'),
+            value: AppLockService.hideWidgetAmounts,
+            onChanged: widget.guided ? null : _toggleHideWidgetAmounts,
+          ),
+        ],
       ),
-      const Divider(height: 1),
-      _SectionHeader(title: 'Data & reports', color: cs.primary),
-      ListTile(
-        key: _guideAnchors[HomeGuideTarget.cloudSync],
-        leading: _syncing
-            ? const SizedBox(
-                width: 24,
-                height: 24,
-                child: CircularProgressIndicator(strokeWidth: 2),
-              )
-            : const Icon(Icons.sync_rounded),
-        title: const Text('Cloud sync'),
-        subtitle: Text(_syncing ? 'Syncing...' : CloudSync.statusText),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: _syncing || widget.guided ? null : _syncNow,
+      const SizedBox(height: 24),
+      _SettingsSection(
+        title: 'Data & reports',
+        rows: [
+          ValueListenableBuilder<SyncState>(
+            valueListenable: CloudSync.syncState,
+            builder: (context, state, child) => ListTile(
+              key: _guideAnchors[HomeGuideTarget.cloudSync],
+              leading: const _SettingsIcon(Icons.sync_rounded),
+              title: const Text('Cloud sync'),
+              subtitle: Text('Firestore · ${CloudSync.statusText}'),
+              trailing: _syncing
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: _syncing || _uploadingBackup || widget.guided
+                  ? null
+                  : _syncNow,
+            ),
+          ),
+          if (!widget.guided && SupabaseBackup.currentOwner != null)
+            ListTile(
+              leading: const _SettingsIcon(Icons.cloud_upload_outlined),
+              title: const Text('Upload Supabase backup'),
+              subtitle: Text(_uploadingBackup
+                  ? 'Uploading saved entries…'
+                  : 'Back up saved entries now'),
+              trailing: _uploadingBackup
+                  ? const SizedBox.square(
+                      dimension: 20,
+                      child: CircularProgressIndicator(strokeWidth: 2),
+                    )
+                  : const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: _uploadingBackup || _syncing ? null : _uploadBackup,
+            ),
+          ListTile(
+            key: _guideAnchors[HomeGuideTarget.monthReport],
+            leading: const _SettingsIcon(Icons.receipt_long_outlined),
+            title: const Text('Month report'),
+            subtitle: Text('$reportMonth · PDF'),
+            trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+            onTap: widget.guided
+                ? null
+                : () => Navigator.push(
+                      context,
+                      MaterialPageRoute(
+                        builder: (_) =>
+                            MonthReportScreen(month: widget.selectedMonth),
+                      ),
+                    ),
+          ),
+        ],
       ),
-      ListTile(
-        key: _guideAnchors[HomeGuideTarget.monthReport],
-        leading: const Icon(Icons.summarize_outlined),
-        title: const Text('Month report'),
-        subtitle: const Text('View, share, save, or print monthly PDF'),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: widget.guided
-            ? null
-            : () {
-                Navigator.push(
-                  context,
-                  MaterialPageRoute(
-                    builder: (_) =>
-                        MonthReportScreen(month: widget.selectedMonth),
-                  ),
-                );
-              },
-      ),
-      const Divider(height: 1),
-      _SectionHeader(title: 'Help', color: cs.primary),
-      ListTile(
-        key: _guideAnchors[HomeGuideTarget.replay],
-        leading: const Icon(Icons.help_outline_rounded),
-        title: const Text('How to use Spend Tracker'),
-        subtitle: const Text('Replay the dashboard and Settings tour'),
-        trailing: const Icon(Icons.chevron_right_rounded),
-        onTap: widget.guided ? null : () => Navigator.pop(context, true),
+      const SizedBox(height: 24),
+      _SettingsSection(
+        title: 'Help',
+        rows: [
+          ListTile(
+            key: _guideAnchors[HomeGuideTarget.replay],
+            leading: const _SettingsIcon(Icons.help_outline_rounded),
+            title: const Text('How to use Spend Tracker'),
+            subtitle: const Text('Replay the guided tour'),
+            trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+            onTap: widget.guided ? null : () => Navigator.pop(context, true),
+          ),
+        ],
       ),
     ];
+
     return Scaffold(
-      appBar: AppBar(title: const Text('Settings')),
-      body: widget.guided
-          ? SingleChildScrollView(child: Column(children: rows))
-          : ListView(children: rows),
+      appBar: AppBar(
+        title: const Text('Settings'),
+        titleSpacing: 4,
+        titleTextStyle: theme.textTheme.titleLarge?.copyWith(
+          color: colors.onSurface,
+          fontWeight: FontWeight.w600,
+        ),
+      ),
+      body: SafeArea(
+        top: false,
+        child: SingleChildScrollView(
+          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          child: Center(
+            child: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 560),
+              child: ListTileTheme(
+                data: ListTileThemeData(
+                  contentPadding: const EdgeInsets.symmetric(horizontal: 16),
+                  minLeadingWidth: 36,
+                  horizontalTitleGap: 12,
+                  minVerticalPadding: 12,
+                  iconColor: colors.onSurfaceVariant,
+                  titleTextStyle: theme.textTheme.bodyLarge?.copyWith(
+                    color: colors.onSurface,
+                    fontWeight: FontWeight.w600,
+                  ),
+                  subtitleTextStyle: theme.textTheme.bodyMedium?.copyWith(
+                    color: colors.onSurfaceVariant,
+                  ),
+                ),
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.stretch,
+                  children: sections,
+                ),
+              ),
+            ),
+          ),
+        ),
+      ),
     );
   }
 }
 
-class _SectionHeader extends StatelessWidget {
-  const _SectionHeader({required this.title, required this.color});
+class _SettingsSection extends StatelessWidget {
+  const _SettingsSection({required this.title, required this.rows});
 
   final String title;
-  final Color color;
+  final List<Widget> rows;
 
   @override
   Widget build(BuildContext context) {
-    return Padding(
-      padding: const EdgeInsets.fromLTRB(16, 16, 16, 4),
-      child: Text(
-        title,
-        style: TextStyle(
-          fontSize: 12.5,
-          fontWeight: FontWeight.w700,
-          color: color,
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return Column(
+      crossAxisAlignment: CrossAxisAlignment.stretch,
+      children: [
+        Padding(
+          padding: const EdgeInsetsDirectional.only(start: 4, bottom: 8),
+          child: Semantics(
+            header: true,
+            child: Text(
+              title,
+              style: theme.textTheme.titleSmall?.copyWith(
+                color: colors.onSurfaceVariant,
+                fontWeight: FontWeight.w600,
+              ),
+            ),
+          ),
         ),
+        Material(
+          color: colors.surfaceContainerLowest,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(20),
+            side: BorderSide(color: colors.outlineVariant),
+          ),
+          clipBehavior: Clip.antiAlias,
+          child: Column(
+            children: [
+              for (var index = 0; index < rows.length; index++) ...[
+                if (index > 0)
+                  Padding(
+                    padding:
+                        const EdgeInsetsDirectional.only(start: 64, end: 16),
+                    child: Divider(
+                      height: 1,
+                      color: colors.outlineVariant.withValues(alpha: 0.65),
+                    ),
+                  ),
+                rows[index],
+              ],
+            ],
+          ),
+        ),
+      ],
+    );
+  }
+}
+
+class _SettingsIcon extends StatelessWidget {
+  const _SettingsIcon(this.icon, {this.highlighted = false});
+
+  final IconData icon;
+  final bool highlighted;
+
+  @override
+  Widget build(BuildContext context) {
+    final colors = Theme.of(context).colorScheme;
+    return Container(
+      width: 36,
+      height: 36,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        color: highlighted ? colors.primaryContainer : colors.surfaceContainer,
+        borderRadius: BorderRadius.circular(12),
+      ),
+      child: Icon(
+        icon,
+        size: 20,
+        color:
+            highlighted ? colors.onPrimaryContainer : colors.onSurfaceVariant,
       ),
     );
   }

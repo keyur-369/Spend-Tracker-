@@ -4,6 +4,7 @@ import 'package:path/path.dart';
 import 'package:sqflite/sqflite.dart';
 
 import 'firebase_sync.dart';
+import 'supabase_backup.dart';
 import 'widget_sync.dart';
 
 typedef Rec = Map<String, Object?>;
@@ -12,6 +13,8 @@ enum PdfTxnStatus { added, mergedSelf, linked, duplicate }
 
 /// Local SQLite storage. Everything stays on the phone (free, offline).
 class DB {
+  static const _backupQueue = 'supabase_backup_queue';
+  static const _deletedEntries = 'firestore_txn_deletions';
   static Database? _db;
   static Future<Database>? _opening;
 
@@ -30,7 +33,7 @@ class DB {
     final path = join(await getDatabasesPath(), 'spend.db');
     return openDatabase(
       path,
-      version: 4,
+      version: 6,
       onCreate: (d, _) async {
         await d.execute('''CREATE TABLE txns(
           ref TEXT PRIMARY KEY,
@@ -50,6 +53,8 @@ class DB {
           closing REAL NOT NULL,
           PRIMARY KEY (account_key, month))''');
         await _createFuturePayments(d);
+        await _createBackupQueue(d);
+        await _createEntryDeletions(d);
       },
       onUpgrade: (d, oldVersion, _) async {
         if (oldVersion < 2) {
@@ -69,6 +74,8 @@ class DB {
           }
         }
         if (oldVersion < 4) await _createFuturePayments(d);
+        if (oldVersion < 5) await _createBackupQueue(d);
+        if (oldVersion < 6) await _createEntryDeletions(d);
       },
     );
   }
@@ -85,12 +92,87 @@ class DB {
     )
   ''');
 
+  static Future<void> _createBackupQueue(Database d) => d.execute('''
+    CREATE TABLE $_backupQueue (
+      owner_uid TEXT PRIMARY KEY,
+      generation INTEGER NOT NULL,
+      pending INTEGER NOT NULL
+    )
+  ''');
+
+  static Future<void> _createEntryDeletions(Database d) => d.execute('''
+    CREATE TABLE $_deletedEntries (
+      owner_uid TEXT NOT NULL,
+      ref TEXT NOT NULL,
+      pending INTEGER NOT NULL,
+      PRIMARY KEY (owner_uid, ref)
+    )
+  ''');
+
+  /// Commit the local change and its pending snapshot together.
+  static Future<int> writeBackupChange(
+    Future<int> Function(DatabaseExecutor) write, {
+    String? expectedOwner,
+    bool atomic = false,
+  }) async {
+    final owner = SupabaseBackup.currentOwner;
+    final database = await db;
+    final queueBackup =
+        owner != null && (expectedOwner == null || owner == expectedOwner);
+    if (!atomic && !queueBackup) return write(database);
+    final changed = await database.transaction((txn) async {
+      final count = await write(txn);
+      if (count > 0 && queueBackup) {
+        final updated = await txn.rawUpdate(
+          'UPDATE $_backupQueue SET generation = generation + 1, pending = 1 WHERE owner_uid = ?',
+          [owner],
+        );
+        if (updated == 0) {
+          await txn.insert(
+            _backupQueue,
+            {'owner_uid': owner, 'generation': 1, 'pending': 1},
+          );
+        }
+      }
+      return count;
+    });
+    if (changed > 0 && queueBackup) SupabaseBackup.schedulePending();
+    return changed;
+  }
+
+  static Future<int?> pendingBackup(DatabaseExecutor db, String owner) async {
+    final rows = await db.query(_backupQueue,
+        columns: ['generation'],
+        where: 'owner_uid = ? AND pending = 1',
+        whereArgs: [owner]);
+    return rows.isEmpty ? null : rows.single['generation'] as int;
+  }
+
+  static Future<void> acknowledgeBackup(String owner, int generation) async {
+    await (await db).update(_backupQueue, {'pending': 0},
+        where: 'owner_uid = ? AND generation = ?',
+        whereArgs: [owner, generation]);
+  }
+
+  static Future<void> clearSignedOutCache(String? owner) async {
+    await (await db).transaction((txn) async {
+      await txn.delete('txns');
+      await txn.delete('payee_map');
+      await txn.delete('bank_balances');
+      if (owner != null) {
+        await txn.update(_backupQueue, {'pending': 0},
+            where: 'owner_uid = ?', whereArgs: [owner]);
+      }
+    });
+  }
+
   static String _norm(String s) => s.trim().toLowerCase();
 
   /// Insert a parsed transaction. Duplicate UPI refs are ignored.
   /// If the payee already has a remark saved, it is applied automatically.
   /// Returns true if a new row was inserted.
   static Future<bool> insert(Rec t, {bool updateWidget = true}) async {
+    final owner = CloudSync.uid;
     final d = await db;
     final row = Rec.from(t);
     if (row['remark'] == null) {
@@ -98,8 +180,15 @@ class DB {
           where: 'party=?', whereArgs: [row['party']], limit: 1);
       if (m.isNotEmpty) row['remark'] = m.first['remark'];
     }
-    final id = await d.insert('txns', row,
-        conflictAlgorithm: ConflictAlgorithm.ignore);
+    final id = await writeBackupChange((db) async {
+      final id = await db.insert('txns', row,
+          conflictAlgorithm: ConflictAlgorithm.ignore);
+      if (id > 0 && owner != null) {
+        await db.delete(_deletedEntries,
+            where: 'owner_uid = ? AND ref = ?', whereArgs: [owner, row['ref']]);
+      }
+      return id;
+    }, expectedOwner: owner, atomic: owner != null);
     if (id != 0) {
       unawaited(CloudSync.pushTxn(row));
       if (updateWidget) {
@@ -126,16 +215,16 @@ class DB {
         final label = newType == 'credit'
             ? '$oldParty → $bankLabel'
             : '$bankLabel → $oldParty';
-        await d.update(
-          'txns',
-          {
-            'type': 'self',
-            'party': label,
-            'remark': 'self transfer',
-          },
-          where: 'ref=?',
-          whereArgs: [ref],
-        );
+        await writeBackupChange((db) => db.update(
+              'txns',
+              {
+                'type': 'self',
+                'party': label,
+                'remark': 'self transfer',
+              },
+              where: 'ref=?',
+              whereArgs: [ref],
+            ));
         final updated =
             await d.query('txns', where: 'ref=?', whereArgs: [ref], limit: 1);
         if (updated.isNotEmpty) {
@@ -145,12 +234,12 @@ class DB {
         return PdfTxnStatus.mergedSelf;
       }
       if (existing.first['account_key'] == null && t['account_key'] != null) {
-        await d.update(
-          'txns',
-          {'account_key': t['account_key']},
-          where: 'ref=?',
-          whereArgs: [ref],
-        );
+        await writeBackupChange((db) => db.update(
+              'txns',
+              {'account_key': t['account_key']},
+              where: 'ref=?',
+              whereArgs: [ref],
+            ));
         return PdfTxnStatus.linked;
       }
       return PdfTxnStatus.duplicate;
@@ -166,7 +255,6 @@ class DB {
     required double opening,
     required double closing,
   }) async {
-    final d = await db;
     final row = <String, Object?>{
       'account_key': accountKey,
       'month': month,
@@ -174,11 +262,11 @@ class DB {
       'opening': opening,
       'closing': closing,
     };
-    await d.insert(
-      'bank_balances',
-      row,
-      conflictAlgorithm: ConflictAlgorithm.replace,
-    );
+    await writeBackupChange((db) => db.insert(
+          'bank_balances',
+          row,
+          conflictAlgorithm: ConflictAlgorithm.replace,
+        ));
     unawaited(CloudSync.pushBankBalance(row));
   }
 
@@ -213,7 +301,6 @@ class DB {
     String remark, {
     String party = 'cash',
   }) async {
-    final d = await db;
     final now = DateTime.now().millisecondsSinceEpoch;
     final row = <String, Object?>{
       'ref': 'manual-$now',
@@ -223,25 +310,80 @@ class DB {
       'remark': _norm(remark),
       'date': now,
     };
-    await d.insert('txns', row);
+    await writeBackupChange((db) => db.insert('txns', row));
     unawaited(CloudSync.pushTxn(row));
     unawaited(updateHomeWidget());
   }
 
-  static Future<void> delete(String ref) async {
-    final d = await db;
-    await d.delete('txns', where: 'ref=?', whereArgs: [ref]);
-    unawaited(CloudSync.deleteTxn(ref));
+  static Future<void> deleteEntries(Iterable<String> refs) async {
+    final selected = refs.toSet();
+    if (selected.isEmpty) return;
+    final owner = CloudSync.uid;
+    await writeBackupChange((db) async {
+      var deleted = 0;
+      for (final ref in selected) {
+        final count =
+            await db.delete('txns', where: 'ref = ?', whereArgs: [ref]);
+        deleted += count;
+        if (count > 0 && owner != null) {
+          await db.insert(
+              _deletedEntries, {'owner_uid': owner, 'ref': ref, 'pending': 1},
+              conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      }
+      return deleted;
+    }, expectedOwner: owner, atomic: true);
+    if (owner != null) unawaited(CloudSync.pushEntryDeletions(owner, selected));
     unawaited(updateHomeWidget());
+  }
+
+  static Future<List<String>> pendingEntryDeletions(
+      String owner, int limit) async {
+    final rows = await (await db).query(_deletedEntries,
+        columns: ['ref'],
+        where: 'owner_uid = ? AND pending = 1',
+        whereArgs: [owner],
+        limit: limit);
+    return rows.map((row) => row['ref'] as String).toList();
+  }
+
+  static Future<void> acknowledgeEntryDeletions(
+      String owner, List<String> refs) async {
+    final placeholders = List.filled(refs.length, '?').join(',');
+    await (await db).update(_deletedEntries, {'pending': 0},
+        where: 'owner_uid = ? AND ref IN ($placeholders)',
+        whereArgs: [owner, ...refs]);
+  }
+
+  static Future<void> restoreFirestoreEntries(
+      String owner, Iterable<Rec> rows) async {
+    await (await db).transaction((txn) async {
+      if (CloudSync.uid != owner) return;
+      final deleted = await txn.query(_deletedEntries,
+          columns: ['ref'],
+          where: 'owner_uid = ?',
+          whereArgs: [owner]);
+      final deletedRefs = deleted.map((row) => row['ref']).toSet();
+      final batch = txn.batch();
+      for (final row in rows) {
+        if (!deletedRefs.contains(row['ref'])) {
+          batch.insert('txns', row, conflictAlgorithm: ConflictAlgorithm.replace);
+        }
+      }
+      await batch.commit(noResult: true);
+    });
   }
 
   /// Save a remark once for a payee; applies to all past + future payments.
   static Future<void> setRemark(String party, String remark) async {
-    final d = await db;
     final r = _norm(remark);
-    await d.insert('payee_map', {'party': party, 'remark': r},
-        conflictAlgorithm: ConflictAlgorithm.replace);
-    await d.update('txns', {'remark': r}, where: 'party=?', whereArgs: [party]);
+    await writeBackupChange((db) async {
+      final id = await db.insert('payee_map', {'party': party, 'remark': r},
+          conflictAlgorithm: ConflictAlgorithm.replace);
+      await db.update('txns', {'remark': r},
+          where: 'party=?', whereArgs: [party]);
+      return id;
+    });
     unawaited(CloudSync.pushRemark(party, r));
     unawaited(updateHomeWidget());
   }

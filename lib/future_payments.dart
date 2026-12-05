@@ -79,7 +79,6 @@ class FuturePayments {
     required int amountPaise,
     required DateTime dueDate,
   }) async {
-    final db = await DB.db;
     final dueDay = FuturePayment.dayKey(dueDate);
     final values = {
       'name': name,
@@ -87,35 +86,44 @@ class FuturePayments {
       'due_day': dueDay,
     };
     if (payment == null) {
-      await db.insert(_table, {...values, 'owner_uid': owner});
+      await DB.writeBackupChange(
+        (db) => db.insert(_table, {...values, 'owner_uid': owner}),
+        expectedOwner: owner,
+      );
     } else {
       final reschedule = FuturePayment.dayKey(payment.dueDate) != dueDay;
-      await db.update(
-        _table,
-        {...values, if (reschedule) 'reminded': 0},
-        where: 'id = ? AND owner_uid = ?',
-        whereArgs: [payment.id, owner],
-      );
+      await DB.writeBackupChange(
+          (db) => db.update(
+                _table,
+                {...values, if (reschedule) 'reminded': 0},
+                where: 'id = ? AND owner_uid = ?',
+                whereArgs: [payment.id, owner],
+              ),
+          expectedOwner: owner);
       if (reschedule) await _cancelNotice(payment.id);
     }
   }
 
   static Future<void> togglePaid(String owner, FuturePayment payment) async {
-    await (await DB.db).update(
-      _table,
-      {'paid': payment.paid ? 0 : 1, if (payment.paid) 'reminded': 0},
-      where: 'id = ? AND owner_uid = ?',
-      whereArgs: [payment.id, owner],
-    );
+    await DB.writeBackupChange(
+        (db) => db.update(
+              _table,
+              {'paid': payment.paid ? 0 : 1, if (payment.paid) 'reminded': 0},
+              where: 'id = ? AND owner_uid = ?',
+              whereArgs: [payment.id, owner],
+            ),
+        expectedOwner: owner);
     if (!payment.paid) await _cancelNotice(payment.id);
   }
 
   static Future<void> delete(String owner, FuturePayment payment) async {
-    await (await DB.db).delete(
-      _table,
-      where: 'id = ? AND owner_uid = ?',
-      whereArgs: [payment.id, owner],
-    );
+    await DB.writeBackupChange(
+        (db) => db.delete(
+              _table,
+              where: 'id = ? AND owner_uid = ?',
+              whereArgs: [payment.id, owner],
+            ),
+        expectedOwner: owner);
     await _cancelNotice(payment.id);
   }
 

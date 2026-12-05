@@ -35,7 +35,6 @@ class CloudSync {
   static DateTime? lastSyncedAt;
 
   static final Map<String, Map<String, Object?>> _pendingTxns = {};
-  static final Set<String> _pendingDeletes = {};
   static final Map<String, String> _pendingRemarks = {};
   static final Map<String, Map<String, Object?>> _pendingBalances = {};
 
@@ -147,6 +146,7 @@ class CloudSync {
   /// Sign out and clear local SQLite cache + widget data so the next user
   /// sees nothing from the previous account.
   static Future<void> signOut() async {
+    final owner = uid;
     try {
       await GoogleSignIn().signOut();
     } catch (_) {}
@@ -154,16 +154,12 @@ class CloudSync {
     await FuturePayments.signOut();
 
     _pendingTxns.clear();
-    _pendingDeletes.clear();
     _pendingRemarks.clear();
     _pendingBalances.clear();
     lastSyncedAt = null;
     state = SyncState.idle;
 
-    final d = await DB.db;
-    await d.delete('txns');
-    await d.delete('payee_map');
-    await d.delete('bank_balances');
+    await DB.clearSignedOutCache(owner);
     await clearHomeWidget();
     await AppLockService.clearOnSignOut();
   }
@@ -181,10 +177,7 @@ class CloudSync {
 
     try {
       // Flush any queued offline writes first
-      for (final ref in _pendingDeletes.toList()) {
-        await userDoc.collection('txns').doc(_docId(ref)).delete();
-        _pendingDeletes.remove(ref);
-      }
+      await _flushEntryDeletions(userDoc);
       for (final entry in _pendingTxns.entries.toList()) {
         await userDoc
             .collection('txns')
@@ -209,24 +202,22 @@ class CloudSync {
       // 1. Pull cloud data into local SQLite
       final cloudTxns = await userDoc.collection('txns').get();
       final cloudRefs = <String>{};
+      final cloudEntries = <Rec>[];
       for (final doc in cloudTxns.docs) {
         final data = doc.data();
         final ref = (data['ref'] as String?) ?? doc.id;
         cloudRefs.add(ref);
-        await d.insert(
-          'txns',
-          {
-            'ref': ref,
-            'amount': (data['amount'] as num?)?.toDouble() ?? 0.0,
-            'type': data['type'] ?? 'debit',
-            'party': data['party'] ?? '',
-            'remark': data['remark'],
-            'date': (data['date'] as num?)?.toInt() ?? 0,
-            'account_key': data['account_key'],
-          },
-          conflictAlgorithm: ConflictAlgorithm.replace,
-        );
+        cloudEntries.add({
+          'ref': ref,
+          'amount': (data['amount'] as num?)?.toDouble() ?? 0.0,
+          'type': data['type'] ?? 'debit',
+          'party': data['party'] ?? '',
+          'remark': data['remark'],
+          'date': (data['date'] as num?)?.toInt() ?? 0,
+          'account_key': data['account_key'],
+        });
       }
+      await DB.restoreFirestoreEntries(userDoc.id, cloudEntries);
 
       final cloudPayees = await userDoc.collection('payee_map').get();
       final cloudParties = <String>{};
@@ -270,15 +261,6 @@ class CloudSync {
       final batch = _firestore.batch();
       var hasWrites = false;
 
-      final localTxns = await d.query('txns');
-      for (final row in localTxns) {
-        final ref = row['ref'] as String;
-        if (!cloudRefs.contains(ref)) {
-          batch.set(userDoc.collection('txns').doc(_docId(ref)), _txnPayload(row));
-          hasWrites = true;
-        }
-      }
-
       final localPayees = await d.query('payee_map');
       for (final row in localPayees) {
         final party = row['party'] as String;
@@ -299,6 +281,16 @@ class CloudSync {
             userDoc.collection('bank_balances').doc(_docId(key)),
             _balancePayload(row),
           );
+          hasWrites = true;
+        }
+      }
+
+      final localTxns = await d.query('txns');
+      for (final row in localTxns) {
+        final ref = row['ref'] as String;
+        if (!cloudRefs.contains(ref)) {
+          batch.set(
+              userDoc.collection('txns').doc(_docId(ref)), _txnPayload(row));
           hasWrites = true;
         }
       }
@@ -362,29 +354,39 @@ class CloudSync {
     if (userDoc == null) return;
     final ref = row['ref'] as String;
     try {
-      await userDoc
-          .collection('txns')
-          .doc(_docId(ref))
-          .set(_txnPayload(row));
+      await userDoc.collection('txns').doc(_docId(ref)).set(_txnPayload(row));
       _pendingTxns.remove(ref);
-      _pendingDeletes.remove(ref);
     } catch (_) {
       _pendingTxns[ref] = Map<String, Object?>.from(row);
       state = SyncState.offline;
     }
   }
 
-  static Future<void> deleteTxn(String ref) async {
+  static Future<void> pushEntryDeletions(String owner, Set<String> refs) async {
     final userDoc = _userDoc;
-    if (userDoc == null) return;
+    if (userDoc == null || userDoc.id != owner) return;
+    for (final ref in refs) {
+      _pendingTxns.remove(ref);
+    }
     try {
-      await userDoc.collection('txns').doc(_docId(ref)).delete();
-      _pendingDeletes.remove(ref);
-      _pendingTxns.remove(ref);
+      await _flushEntryDeletions(userDoc);
     } catch (_) {
-      _pendingTxns.remove(ref);
-      _pendingDeletes.add(ref);
-      state = SyncState.offline;
+      if (uid == owner) state = SyncState.offline;
+    }
+  }
+
+  static Future<void> _flushEntryDeletions(
+      DocumentReference<Map<String, dynamic>> userDoc) async {
+    while (uid == userDoc.id) {
+      final refs = await DB.pendingEntryDeletions(userDoc.id, 400);
+      if (refs.isEmpty || uid != userDoc.id) return;
+      final batch = _firestore.batch();
+      for (final ref in refs) {
+        _pendingTxns.remove(ref);
+        batch.delete(userDoc.collection('txns').doc(_docId(ref)));
+      }
+      await batch.commit();
+      await DB.acknowledgeEntryDeletions(userDoc.id, refs);
     }
   }
 
