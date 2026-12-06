@@ -122,6 +122,17 @@ void main() {
     await _waitFor(tester, find.widgetWithText(ListTile, 'Internet bill'));
     await tester.pumpAndSettle();
 
+    // Scheduled payments matches Home Transactions panel controls and filter chips.
+    expect(find.text('Scheduled payments'), findsOneWidget);
+    expect(find.text('Pending'), findsOneWidget);
+    expect(find.text('Paid'), findsOneWidget);
+    await tester.tap(find.text('Paid'));
+    await tester.pumpAndSettle();
+    expect(find.text('No payments match this view'), findsOneWidget);
+    await tester.tap(find.text('All').last);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(ListTile, 'Internet bill'), findsOneWidget);
+
     // Still popped up on Pay Later.
     final payLaterBar = tester.getRect(barPanel);
     expect(tester.getRect(find.byTooltip('Add future payment')).top,
@@ -207,7 +218,11 @@ void main() {
       final viewport = tester.getRect(find.byType(CustomScrollView));
       final navigation = tester.getRect(find.byTooltip('Add transaction'));
       expect(viewport.height, greaterThan(size.height / 2));
-      expect(viewport.bottom, lessThan(navigation.top));
+      expect(viewport.bottom, size.height);
+      expect(navigation.top, lessThan(size.height));
+      expect(
+          tester.widget<Scaffold>(find.byType(Scaffold).first).extendBody,
+          isTrue);
       expect(find.text('Upcoming Payments'), findsOneWidget);
       expect(tester.takeException(), isNull);
       await tester.tap(find.byTooltip('Hide summary amounts'));
@@ -388,7 +403,7 @@ void main() {
   });
 
   testWidgets(
-      'HomeScreen matches category colors between breakdown and transaction rows',
+      'HomeScreen shows top 3 breakdown, full Reports breakdown, and theme tag colors',
       (tester) async {
     await DB.addManual(50, 'debit', 'Test');
     await DB.addManual(1, 'debit', 'Supabase-auth');
@@ -407,10 +422,9 @@ void main() {
       of: find.byType(CustomScrollView),
       matching: find.byType(Scrollable),
     );
-    await tester.scrollUntilVisible(find.text('Supabase-auth'), 120,
+    await tester.scrollUntilVisible(find.text('Spending Breakdown'), 120,
         scrollable: dashboardScroll);
-    expect(find.text('Supabase-auth'), findsWidgets);
-    expect(find.text('Supabase-test'), findsWidgets);
+    expect(find.text('Other'), findsOneWidget);
 
     final legendColors = tester
         .widgetList<Icon>(find.descendant(
@@ -419,28 +433,57 @@ void main() {
         ))
         .map((icon) => icon.color!)
         .toList();
-    expect(legendColors.toSet(), hasLength(4));
+    // Home shows at most 3 breakdown items (top 2 + Other).
+    expect(legendColors, hasLength(3));
+    expect(legendColors.toSet(), hasLength(3));
 
     await tester.scrollUntilVisible(
         find.text('Supabase-test').last, 120,
         scrollable: dashboardScroll);
     await tester.pumpAndSettle();
 
-    final expenseRowColors = <Color>{};
+    final scheme = AppPalette.classic.scheme(Brightness.light);
+    final themeTagColors = {
+      scheme.primary,
+      scheme.tertiary,
+      scheme.secondary,
+      Color.lerp(scheme.primary, scheme.tertiary, .55)!,
+    };
     for (final label in ['Test', 'Supabase-auth', 'Supabase-test']) {
       final row = find
           .ancestor(of: find.text(label), matching: find.byType(TransactionRow))
           .first;
       final icon = tester.widget<Icon>(
           find.descendant(of: row, matching: find.byIcon(Icons.label_rounded)));
-      expenseRowColors.add(icon.color!);
+      expect(themeTagColors.contains(icon.color), isTrue,
+          reason: '$label tag icon should use the active theme palette');
     }
-    expect(expenseRowColors, hasLength(3));
-    expect(legendColors.toSet().containsAll(expenseRowColors), isTrue);
 
     final daySpent = tester.getRect(find.text('₹72 spent'));
     final firstRow = tester.getRect(find.byType(TransactionRow).first);
     expect((firstRow.right - daySpent.right).abs(), lessThan(20));
+
+    // Scrolling to the end clears the last transaction above the bottom bar.
+    final scrollView = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    final controller = scrollView.controller!;
+    controller.jumpTo(controller.position.maxScrollExtent);
+    await tester.pumpAndSettle();
+    final lastRow = tester.getRect(find.byType(TransactionRow).last);
+    final plusTop = tester.getRect(find.byTooltip('Add transaction')).top;
+    expect(lastRow.bottom, lessThan(plusTop));
+
+    // Reports shows every breakdown category (not capped at 3).
+    await tester.tap(find.text('Reports').last);
+    await _waitFor(tester, find.text('Average daily spending'));
+    await tester.pumpAndSettle();
+    for (final label in ['Test', 'Food', 'Supabase-auth', 'Supabase-test']) {
+      expect(
+          find.descendant(
+            of: find.byType(SpendingBreakdown),
+            matching: find.text(label),
+          ),
+          findsOneWidget);
+    }
 
     expect(tester.takeException(), isNull);
   });

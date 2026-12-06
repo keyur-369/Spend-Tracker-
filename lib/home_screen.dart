@@ -1208,6 +1208,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         }
       },
       child: Scaffold(
+        extendBody: true,
         backgroundColor: Color.alphaBlend(
             scheme.primary.withValues(alpha: .045), scheme.surface),
         appBar: _selectingEntries
@@ -1219,7 +1220,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             top: false,
             bottom: false,
             child: IndexedStack(index: _tab, children: [
-              _dashboard(),
+              Builder(builder: _dashboard),
               FuturePaymentsScreen(
                 key: _futurePaymentsKey,
                 owner: widget.futurePaymentsOwner ?? FirebaseSession.uid,
@@ -1551,7 +1552,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         ],
       );
 
-  Widget _dashboard() {
+  Widget _dashboard(BuildContext context) {
     if (_loading) return const Center(child: CircularProgressIndicator());
     if (_loadFailed) {
       return Center(
@@ -1564,7 +1565,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
     final names = {for (final account in _accounts) account.id: account.name};
-    final breakdown = spendingCategories(_all, limit: 5);
+    final breakdown = spendingCategories(_all, limit: 3);
     final categoryNames = <String>{
       for (final item in spendingCategories(_all)) ...item.categories,
       for (final item in spendingCategories(_rangeRows)) ...item.categories,
@@ -1671,7 +1672,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                 '${DateFormat.MMMM().format(ready)} PDF report'))),
                 ])),
             SliverPadding(
-                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                padding: EdgeInsets.fromLTRB(
+                    12, 0, 12, 12 + MediaQuery.paddingOf(context).bottom),
                 sliver: DecoratedSliver(
                   decoration: BoxDecoration(
                       color: scheme.surface,
@@ -1720,8 +1722,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                                                     theme.textTheme.bodySmall)),
                                       ]));
                                 }
-                                return _transactionRow(
-                                    item as Rec, names, categoryColors);
+                                return _transactionRow(item as Rec, names);
                               })),
                   ]),
                 )),
@@ -1881,8 +1882,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _scrollToTransactions();
   }
 
-  Widget _transactionRow(
-      Rec row, Map<String, String> names, Map<String, Color> categoryColors) {
+  Widget _transactionRow(Rec row, Map<String, String> names) {
     final ref = row['ref'] as String;
     final checked = _selectedEntries.contains(ref);
     final scheme = Theme.of(context).colorScheme;
@@ -1912,7 +1912,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               row: row,
               accountNames: names,
               categoryIcon: _remarkIcon,
-              categoryColors: categoryColors,
               onTap: _selectingEntries
                   ? () => _toggleEntry(ref)
                   : () => _edit(row),

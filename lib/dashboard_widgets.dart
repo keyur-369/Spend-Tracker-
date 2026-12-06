@@ -64,7 +64,7 @@ const _lightCategoryColors = [
   Color(0xFFDC143C), // Crimson
   Color(0xFFFF2400), // Scarlet
   Color(0xFFF05D5E), // Light coral red
-  Color(0xFFF78C8C), // Soft blush red
+  Color(0xFFFAB2B2), // Soft blush red
 ];
 
 const _darkCategoryColors = [
@@ -73,7 +73,7 @@ const _darkCategoryColors = [
   Color(0xFFF56565), // Coral red
   Color(0xFFF98888), // Medium rose red
   Color(0xFFFCA5A5), // Light blush red
-  Color(0xFFFECACA), // Pale soft red
+  Color(0xFFFEE2E2), // Pale soft red
 ];
 
 List<Color> categoryPalette(Brightness brightness) =>
@@ -84,14 +84,16 @@ Color otherCategoryColor(ColorScheme scheme) =>
         ? const Color(0xFFFEE2E2)
         : const Color(0xFFEDA6A6);
 
-int _categoryHashIndex(String normalized, int length) =>
-    normalized.codeUnits.fold(0, (hash, code) => (hash * 31 + code) % length);
-
 Color categoryColor(ColorScheme scheme, String category) {
-  final normalized = category.trim().toLowerCase();
-  if (normalized.isEmpty) return scheme.outline;
-  final palette = categoryPalette(scheme.brightness);
-  return palette[_categoryHashIndex(normalized, palette.length - 1)];
+  if (category.isEmpty) return scheme.outline;
+  final index =
+      category.codeUnits.fold(0, (hash, code) => (hash * 31 + code) % 4);
+  return [
+    scheme.primary,
+    scheme.tertiary,
+    scheme.secondary,
+    Color.lerp(scheme.primary, scheme.tertiary, .55)!
+  ][index];
 }
 
 /// Assigns red shades to [categories] ordered from highest spend (darkest)
@@ -108,20 +110,31 @@ Map<String, Color> resolveCategoryColors(
     }
   }
   final maxRankedIndex = palette.length - 2; // Reserve last slot for 6th+.
-  final indices = switch (ordered.length) {
-    0 => const <int>[],
-    1 => const [0],
-    2 => const [0, 3],
-    3 => const [0, 2, 4],
-    4 => const [0, 1, 3, 4],
-    _ => [
-        for (var i = 0; i < ordered.length; i++)
-          i <= maxRankedIndex ? i : palette.length - 1,
-      ],
-  };
-  final byNormalized = <String, Color>{
-    for (var i = 0; i < ordered.length; i++) ordered[i]: palette[indices[i]],
-  };
+  final byNormalized = <String, Color>{};
+  if (ordered.length <= 4) {
+    final indices = switch (ordered.length) {
+      0 => const <int>[],
+      1 => const [0],
+      2 => const [0, 3],
+      3 => const [0, 2, 4],
+      _ => const [0, 1, 3, 4],
+    };
+    for (var i = 0; i < ordered.length; i++) {
+      byNormalized[ordered[i]] = palette[indices[i]];
+    }
+  } else {
+    for (var i = 0; i < ordered.length; i++) {
+      if (i <= maxRankedIndex) {
+        byNormalized[ordered[i]] = palette[i];
+      } else if (ordered.length <= palette.length) {
+        byNormalized[ordered[i]] = palette.last;
+      } else {
+        final t = (i - maxRankedIndex) / (ordered.length - 1 - maxRankedIndex);
+        byNormalized[ordered[i]] =
+            Color.lerp(palette[maxRankedIndex], palette.last, t)!;
+      }
+    }
+  }
   return {
     for (final raw in categories) raw: byNormalized[raw.trim().toLowerCase()]!,
   };
@@ -699,7 +712,6 @@ class TransactionRow extends StatelessWidget {
       required this.row,
       required this.accountNames,
       this.categoryIcon,
-      this.categoryColors,
       this.onTap,
       this.onLongPress,
       this.selected,
@@ -707,7 +719,6 @@ class TransactionRow extends StatelessWidget {
   final Rec row;
   final Map<String, String> accountNames;
   final IconData Function(String)? categoryIcon;
-  final Map<String, Color>? categoryColors;
   final VoidCallback? onTap;
   final VoidCallback? onLongPress;
   final bool? selected;
@@ -740,16 +751,7 @@ class TransactionRow extends StatelessWidget {
         : expense
             ? '−'
             : '+';
-    final color = transfer
-        ? scheme.primary
-        : expense
-            ? (categoryColors?[category] ?? categoryColor(scheme, category))
-            : finance.income;
-    final iconColor = expense &&
-            scheme.brightness == Brightness.light &&
-            color.computeLuminance() > 0.30
-        ? Color.lerp(color, const Color(0xFF7A1C1C), 0.28)!
-        : color;
+    final color = transfer ? scheme.primary : categoryColor(scheme, category);
     final date = DateTime.fromMillisecondsSinceEpoch(row['date'] as int);
     final payment = transfer
         ? (accountNames[source] != null && accountNames[destination] != null
@@ -781,9 +783,9 @@ class TransactionRow extends StatelessWidget {
                 width: 38,
                 height: 38,
                 decoration: BoxDecoration(
-                    color: color.withValues(alpha: .15),
+                    color: color.withValues(alpha: .13),
                     borderRadius: BorderRadius.circular(11)),
-                child: Icon(rowIcon, color: iconColor, size: 20)),
+                child: Icon(rowIcon, color: color, size: 20)),
         title: Text(title,
             maxLines: 1,
             overflow: TextOverflow.ellipsis,

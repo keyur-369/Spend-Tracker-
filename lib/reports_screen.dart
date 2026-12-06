@@ -182,7 +182,6 @@ class _ReportsScreenState extends State<ReportsScreen> {
               final colors = FinanceColors.of(context);
               final pdf = report.pdf;
               final categories = spendingCategories(pdf.allTxns);
-              final breakdown = spendingCategories(pdf.allTxns, limit: 5);
               final categoryColors = resolveCategoryColors(
                 scheme,
                 categories.expand((c) => c.categories),
@@ -192,7 +191,10 @@ class _ReportsScreenState extends State<ReportsScreen> {
               };
               final comparisonMax =
                   math.max(pdf.totalSpent, report.previousSpent);
-              return ListView(padding: const EdgeInsets.fromLTRB(12, 16, 12, 20), children: [
+              return ListView(
+                  padding: EdgeInsets.fromLTRB(
+                      12, 16, 12, 16 + MediaQuery.paddingOf(context).bottom),
+                  children: [
                 DashboardPanel(
                     child: Column(
                         crossAxisAlignment: CrossAxisAlignment.start,
@@ -246,7 +248,7 @@ class _ReportsScreenState extends State<ReportsScreen> {
                     ])),
                 const SizedBox(height: 10),
                 SpendingBreakdown(
-                    categories: breakdown,
+                    categories: categories,
                     total: pdf.totalSpent,
                     categoryColors: categoryColors),
                 const SizedBox(height: 10),

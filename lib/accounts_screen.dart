@@ -291,9 +291,6 @@ class _AccountHistoryState extends State<_AccountHistory> {
                 return const Center(child: CircularProgressIndicator());
               }
               final names = {for (final a in _accounts) a.id: a.name};
-              final categoryColors = resolveCategoryColors(
-                  Theme.of(context).colorScheme,
-                  spendingCategories(entries).expand((c) => c.categories));
               return ListView.builder(
                   padding: const EdgeInsets.all(12),
                   itemCount: entries.isEmpty ? 2 : entries.length + 1,
@@ -315,7 +312,6 @@ class _AccountHistoryState extends State<_AccountHistory> {
                         child: TransactionRow(
                             row: entries[i - 1],
                             accountNames: names,
-                            categoryColors: categoryColors,
                             perspective: _account.id));
                   });
             }),
