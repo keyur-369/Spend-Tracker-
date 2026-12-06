@@ -3,12 +3,13 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 
 import 'app_lock_service.dart';
-import 'firebase_sync.dart';
+import 'app_theme.dart';
+import 'appearance_screen.dart';
+import 'firebase_session.dart';
 import 'home_guide.dart';
 import 'lock_screen.dart';
 import 'messages.dart';
 import 'month_report.dart';
-import 'supabase_backup.dart';
 import 'widget_sync.dart';
 
 /// Unified Settings screen for App Lock, Privacy, and future app options.
@@ -17,10 +18,14 @@ class SettingsScreen extends StatefulWidget {
     super.key,
     required this.selectedMonth,
     this.guided = false,
+    this.onReplay,
+    this.actions = const [],
   });
 
   final DateTime selectedMonth;
   final bool guided;
+  final VoidCallback? onReplay;
+  final List<(IconData, String, VoidCallback)> actions;
 
   @override
   State<SettingsScreen> createState() => _SettingsScreenState();
@@ -28,8 +33,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsScreenState extends State<SettingsScreen> {
   bool _busy = false;
-  bool _syncing = false;
-  bool _uploadingBackup = false;
+  bool _linkingGoogle = false;
   final _guideAnchors = {
     for (final target in HomeGuideTarget.values) target: GlobalKey(),
   };
@@ -186,29 +190,28 @@ class _SettingsScreenState extends State<SettingsScreen> {
     if (mounted) setState(() {});
   }
 
-  Future<void> _syncNow() async {
-    if (_syncing || _uploadingBackup) return;
-    setState(() => _syncing = true);
-    final res = await CloudSync.syncAll();
-    if (!mounted) return;
-    setState(() => _syncing = false);
-    if (res.ok) {
-      _showSnack(AppMessages.syncSuccess);
-    } else if (res.isOffline) {
-      _showSnack(AppMessages.syncOffline);
-    } else {
-      _showSnack(AppMessages.syncFailed);
+  Future<void> _linkGoogle() async {
+    setState(() => _linkingGoogle = true);
+    try {
+      if (await FirebaseSession.linkGoogleToCurrentAccount()) {
+        _showSnack('Google sign-in linked to this account.');
+      }
+    } catch (error) {
+      _showSnack(AppMessages.authError(error));
+    } finally {
+      if (mounted) setState(() => _linkingGoogle = false);
     }
   }
 
-  Future<void> _uploadBackup() async {
-    if (_uploadingBackup || _syncing) return;
-    setState(() => _uploadingBackup = true);
-    final result = await SupabaseBackup.upload();
-    if (!mounted) return;
-    setState(() => _uploadingBackup = false);
-    _showSnack(result);
-  }
+  List<Widget> _actionRows(int start, int end) => [
+        for (final (icon, title, action)
+            in widget.actions.skip(start).take(end - start))
+          ListTile(
+              leading: _SettingsIcon(icon),
+              title: Text(title),
+              onTap: action,
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20)),
+      ];
 
   @override
   Widget build(BuildContext context) {
@@ -218,8 +221,48 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final timeoutLabel =
         _timeoutOptions[AppLockService.timeoutSeconds] ?? 'Immediately';
     final reportMonth = DateFormat.yMMMM().format(widget.selectedMonth);
+    final appearance = AppearanceScope.maybeOf(context)?.value;
+    final providers = FirebaseSession.currentUser?.providerData
+        .map((info) => info.providerId);
+    final canLinkGoogle = providers?.contains('password') == true &&
+        providers?.contains('google.com') == false;
 
     final sections = [
+      if (!widget.guided && canLinkGoogle) ...[
+        _SettingsSection(
+          title: 'Account',
+          rows: [
+            ListTile(
+              leading: const _SettingsIcon(Icons.link_rounded),
+              title: const Text('Link Google sign-in'),
+              subtitle: Text(_linkingGoogle
+                  ? 'Connecting to Google…'
+                  : 'Use Google to sign in to this account'),
+              onTap: _linkingGoogle ? null : _linkGoogle,
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+      ],
+      if (!widget.guided && appearance != null) ...[
+        _SettingsSection(
+          title: 'Display',
+          rows: [
+            ListTile(
+              leading: const _SettingsIcon(Icons.palette_outlined),
+              title: const Text('Appearance'),
+              subtitle: Text(
+                  '${appearance.palette.label} · ${modeLabel(appearance.mode)}'),
+              trailing: const Icon(Icons.chevron_right_rounded, size: 20),
+              onTap: () => Navigator.push(
+                context,
+                MaterialPageRoute(builder: (_) => const AppearanceScreen()),
+              ),
+            ),
+          ],
+        ),
+        const SizedBox(height: 24),
+      ],
       _SettingsSection(
         title: 'Security & privacy',
         rows: [
@@ -276,39 +319,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _SettingsSection(
         title: 'Data & reports',
         rows: [
-          ValueListenableBuilder<SyncState>(
-            valueListenable: CloudSync.syncState,
-            builder: (context, state, child) => ListTile(
-              key: _guideAnchors[HomeGuideTarget.cloudSync],
-              leading: const _SettingsIcon(Icons.sync_rounded),
-              title: const Text('Cloud sync'),
-              subtitle: Text('Firestore · ${CloudSync.statusText}'),
-              trailing: _syncing
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.chevron_right_rounded, size: 20),
-              onTap: _syncing || _uploadingBackup || widget.guided
-                  ? null
-                  : _syncNow,
-            ),
-          ),
-          if (!widget.guided && SupabaseBackup.currentOwner != null)
-            ListTile(
-              leading: const _SettingsIcon(Icons.cloud_upload_outlined),
-              title: const Text('Upload Supabase backup'),
-              subtitle: Text(_uploadingBackup
-                  ? 'Uploading saved entries…'
-                  : 'Back up saved entries now'),
-              trailing: _uploadingBackup
-                  ? const SizedBox.square(
-                      dimension: 20,
-                      child: CircularProgressIndicator(strokeWidth: 2),
-                    )
-                  : const Icon(Icons.chevron_right_rounded, size: 20),
-              onTap: _uploadingBackup || _syncing ? null : _uploadBackup,
-            ),
           ListTile(
             key: _guideAnchors[HomeGuideTarget.monthReport],
             leading: const _SettingsIcon(Icons.receipt_long_outlined),
@@ -328,6 +338,13 @@ class _SettingsScreenState extends State<SettingsScreen> {
         ],
       ),
       const SizedBox(height: 24),
+      if (widget.actions.isNotEmpty) ...[
+        _SettingsSection(title: 'Profile & accounts', rows: _actionRows(0, 3)),
+        const SizedBox(height: 24),
+        _SettingsSection(
+            title: 'Backup, import & preferences', rows: _actionRows(3, 7)),
+        const SizedBox(height: 24),
+      ],
       _SettingsSection(
         title: 'Help',
         rows: [
@@ -337,25 +354,26 @@ class _SettingsScreenState extends State<SettingsScreen> {
             title: const Text('How to use Spend Tracker'),
             subtitle: const Text('Replay the guided tour'),
             trailing: const Icon(Icons.chevron_right_rounded, size: 20),
-            onTap: widget.guided ? null : () => Navigator.pop(context, true),
+            onTap: widget.guided
+                ? null
+                : widget.onReplay ?? () => Navigator.pop(context, true),
           ),
+          ..._actionRows(7, 9),
         ],
       ),
     ];
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Settings'),
-        titleSpacing: 4,
-        titleTextStyle: theme.textTheme.titleLarge?.copyWith(
-          color: colors.onSurface,
-          fontWeight: FontWeight.w600,
-        ),
+      backgroundColor: widget.actions.isEmpty ? null : Colors.transparent,
+      appBar: CurvedGradientAppBar(
+        automaticallyImplyLeading: widget.actions.isEmpty,
+        title: 'Settings',
+        icon: Icons.settings_outlined,
       ),
       body: SafeArea(
         top: false,
         child: SingleChildScrollView(
-          padding: const EdgeInsets.fromLTRB(16, 12, 16, 24),
+          padding: const EdgeInsets.fromLTRB(16, 16, 16, 24),
           child: Center(
             child: ConstrainedBox(
               constraints: const BoxConstraints(maxWidth: 560),

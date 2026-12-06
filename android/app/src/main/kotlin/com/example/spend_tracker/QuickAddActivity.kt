@@ -160,14 +160,20 @@ class QuickAddActivity : Activity() {
                     account_key TEXT)"""
             )
             val values = ContentValues().apply {
-                put("ref", "manual-$now")
+                put("ref", "manual-$now-${java.util.UUID.randomUUID()}")
                 put("amount", amount)
                 put("type", txnType)
                 put("party", payMode)
                 put("remark", remark)
                 put("date", now)
             }
-            it.insert("txns", null, values)
+            it.beginTransaction()
+            try {
+                it.insertOrThrow("txns", null, values)
+                it.setTransactionSuccessful()
+            } finally {
+                it.endTransaction()
+            }
             updateWidgetFromDb(it)
         }
 

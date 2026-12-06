@@ -1,15 +1,18 @@
 import 'dart:async';
-import 'dart:ui';
 
 import 'package:flutter/material.dart';
-import 'package:flutter/services.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:quick_actions/quick_actions.dart';
 
+import 'accounts.dart';
+import 'accounts_screen.dart';
 import 'app_lock_service.dart';
+import 'app_theme.dart';
+import 'cloud_status.dart';
+import 'dashboard_widgets.dart';
 import 'db.dart';
-import 'firebase_sync.dart';
+import 'firebase_session.dart';
 import 'future_payments.dart';
 import 'future_payments_screen.dart';
 import 'home_guide.dart';
@@ -17,27 +20,21 @@ import 'login_screen.dart';
 import 'messages.dart';
 import 'month_report.dart';
 import 'pdf_importer.dart';
+import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'sms_parser.dart';
+import 'sync.dart';
 import 'supabase_backup.dart';
 import 'widget_sync.dart';
-// SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
-// import 'sync.dart';
-
-final _money =
-    NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
 const _quick = ['tea', 'food', 'petrol', 'grocery', 'recharge', 'mom', 'dad'];
-
-final _red = Colors.red.shade600;
-final _green = Colors.green.shade600;
 
 String _cap(String s) {
   if (s.isEmpty || s.contains('@')) return s;
   return s[0].toUpperCase() + s.substring(1);
 }
 
-String _amount(Object? v) => _money.format((v as num?) ?? 0);
+String _amount(Object? v) => CurrencyDisplay.format((v as num?) ?? 0);
 
 IconData _remarkIcon(String remark) {
   switch (remark.toLowerCase().trim()) {
@@ -62,7 +59,10 @@ IconData _remarkIcon(String remark) {
 enum _AccountAction { monthReport, settings, signOut, skipGuide }
 
 class HomeScreen extends StatefulWidget {
-  const HomeScreen({super.key});
+  const HomeScreen({super.key, this.futurePaymentsOwner});
+
+  @visibleForTesting
+  final String? futurePaymentsOwner;
 
   @override
   State<HomeScreen> createState() => _HomeScreenState();
@@ -72,9 +72,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   DateTime _month = DateTime(DateTime.now().year, DateTime.now().month);
   bool _loading = true;
   String _filter = 'all'; // 'all', 'debit', 'credit', 'untagged'
-  String? _selectedRemark;
+  Set<String> _categoryFilter = {};
+  String? _accountFilter;
+  DateTimeRange? _range;
+  String _query = '';
+  bool _searchOpen = false;
+  bool _hideSummary = false;
+  bool _loadFailed = false;
+  bool _inboxAvailable = false;
+  int _loadRequest = 0;
+  int _tab = 0;
+  int _version = 0;
+  List<FinanceAccount> _accounts = [];
+  List<Rec> _rangeRows = [];
   final _scrollCtrl = ScrollController();
   final _txnsKey = GlobalKey();
+  final _futurePaymentsKey = GlobalKey<FuturePaymentsScreenState>();
   StreamSubscription<Uri?>? _widgetClickSub;
   bool _addDialogOpen = false;
   bool _selectingEntries = false;
@@ -90,8 +103,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   double _spentTotal = 0;
   double _recvTotal = 0;
-  List<Rec> _byRemark = [];
-  List<Rec> _untagged = [];
   List<Rec> _all = [];
   List<Rec> _bankBalances = [];
   List<FuturePayment> _futurePayments = [];
@@ -101,59 +112,29 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     super.initState();
     WidgetsBinding.instance.addObserver(this);
     AppLockService.locked.addListener(_onAppLockChanged);
+    SupabaseBackup.restoredData.addListener(_reloadRestoredData);
     _load().then((_) {
       if (!mounted) return;
       unawaited(updateHomeWidget());
       unawaited(_maybeShowGuide());
     });
-    _syncCloud();
-    SupabaseBackup.schedulePending();
+    SupabaseBackup.start();
     unawaited(_loadFuturePayments());
     unawaited(_initShortcuts().whenComplete(() {
       _shortcutsReady = true;
       unawaited(_maybeShowGuide());
     }));
-    // SMS auto-sync disabled for now; using PDF statement import & Paste SMS.
-    // _init();
+    isLiteFlavor().then((lite) {
+      if (mounted) setState(() => _inboxAvailable = !lite);
+    }).catchError((Object _) {});
   }
 
-  bool _syncing = false;
-
-  Future<void> _syncCloud({bool manual = false}) async {
-    if (_syncing) return;
-    if (mounted) setState(() => _syncing = true);
-    try {
-      final res = await CloudSync.syncAll();
-      if (!mounted) return;
-      await _load();
-      if (!mounted) return;
-      if (!res.ok) {
-        _showSnack(
-          res.isOffline ? AppMessages.syncOffline : AppMessages.syncFailed,
-          actionLabel: res.isOffline ? null : 'Retry',
-          onAction: res.isOffline ? null : () => _syncCloud(manual: true),
-        );
-      } else if (manual) {
-        _showSnack(AppMessages.syncSuccess);
-      }
-    } catch (_) {
-      if (mounted) {
-        _showSnack(
-          AppMessages.syncFailed,
-          actionLabel: 'Retry',
-          onAction: () => _syncCloud(manual: true),
-        );
-      }
-    } finally {
-      if (mounted) setState(() => _syncing = false);
-    }
+  void _reloadRestoredData() {
+    unawaited(_load().then((_) => updateHomeWidget()));
+    unawaited(_loadFuturePayments());
   }
 
-  void _showSnack(
-    String message, {
-    String? actionLabel,
-    VoidCallback? onAction,
-  }) {
+  void _showSnack(String message) {
     if (!mounted) return;
     ScaffoldMessenger.of(context)
       ..hideCurrentSnackBar()
@@ -163,9 +144,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
           content: Text(message),
-          action: actionLabel != null && onAction != null
-              ? SnackBarAction(label: actionLabel, onPressed: onAction)
-              : null,
         ),
       );
   }
@@ -205,7 +183,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _signOut() async {
-    await CloudSync.signOut();
+    await FirebaseSession.signOut();
     if (!mounted) return;
     Navigator.of(context).pushAndRemoveUntil(
       MaterialPageRoute(builder: (_) => const LoginScreen()),
@@ -214,11 +192,14 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _loadFuturePayments() async {
-    final owner = CloudSync.uid;
+    final owner = widget.futurePaymentsOwner ?? FirebaseSession.uid;
     if (owner == null) return;
     try {
       final payments = await FuturePayments.list(owner);
-      if (!mounted || CloudSync.uid != owner) return;
+      if (!mounted ||
+          (widget.futurePaymentsOwner ?? FirebaseSession.uid) != owner) {
+        return;
+      }
       setState(() => _futurePayments = payments);
       if (await FuturePayments.notificationsEnabled()) {
         await FuturePayments.schedule(owner, payments);
@@ -228,17 +209,23 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<void> _openFuturePayments() async {
-    final owner = CloudSync.uid;
-    if (owner == null) return;
-    await Navigator.of(context).push<void>(
-      MaterialPageRoute(builder: (_) => FuturePaymentsScreen(owner: owner)),
+  void _openFuturePayments() => setState(() => _tab = 1);
+
+  void _openAccounts() {
+    Navigator.of(context).push<void>(
+      MaterialPageRoute(
+        builder: (_) => AccountsScreen(
+          onChanged: _load,
+          onAdd: (id) => _addManual(account: id),
+          onImport: (id) => _importPdf(account: id),
+        ),
+      ),
     );
-    if (mounted) await _loadFuturePayments();
   }
 
   @override
   void dispose() {
+    SupabaseBackup.restoredData.removeListener(_reloadRestoredData);
     WidgetsBinding.instance.removeObserver(this);
     AppLockService.locked.removeListener(_onAppLockChanged);
     _widgetClickSub?.cancel();
@@ -258,10 +245,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   Future<void> _maybeShowGuide({bool replay = false}) async {
     if (_guideOpen || !_canOpenGuide) return;
     if (!replay &&
-        (_guideChecked || _loading || !_shortcutsReady || _openedFromShortcut)) {
+        (_guideChecked ||
+            _loading ||
+            !_shortcutsReady ||
+            _openedFromShortcut)) {
       return;
     }
-    final owner = CloudSync.uid;
+    final owner = FirebaseSession.uid;
     if (owner == null) return;
     _guideOpen = true;
     try {
@@ -270,15 +260,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         return;
       }
       await WidgetsBinding.instance.endOfFrame;
-      if (!_canOpenGuide || CloudSync.uid != owner) return;
+      if (!_canOpenGuide || FirebaseSession.uid != owner) return;
       if (!replay && (_loading || _openedFromShortcut)) return;
 
       if (_scrollCtrl.hasClients && _scrollCtrl.offset != 0) {
         _scrollCtrl.jumpTo(0);
         await WidgetsBinding.instance.endOfFrame;
-        if (!_canOpenGuide || CloudSync.uid != owner) return;
+        if (!_canOpenGuide || FirebaseSession.uid != owner) return;
       }
-      final name = CloudSync.currentUser?.displayName?.trim();
+      final name = FirebaseSession.currentUser?.displayName?.trim();
       if (!mounted) return;
       _guideChecked = true;
       var outcome = await showHomeGuide(
@@ -289,7 +279,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (outcome == HomeGuideOutcome.completed) {
         outcome = await _guideAccountAndSettings(owner);
       }
-      if (outcome != null && mounted && CloudSync.uid == owner) {
+      if (outcome != null && mounted && FirebaseSession.uid == owner) {
         await HomeGuideProgress.markSeen(owner);
       }
     } catch (error) {
@@ -300,13 +290,13 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<HomeGuideOutcome?> _guideAccountAndSettings(String owner) async {
-    if (!_canOpenGuide || CloudSync.uid != owner) return null;
+    if (!_canOpenGuide || FirebaseSession.uid != owner) return null;
     final action = await _openAccountMenu(guiding: true);
     if (action == _AccountAction.skipGuide) return HomeGuideOutcome.skipped;
     if (action != _AccountAction.settings ||
         !mounted ||
         !_canOpenGuide ||
-        CloudSync.uid != owner) {
+        FirebaseSession.uid != owner) {
       return null;
     }
     return Navigator.of(context).push<HomeGuideOutcome>(
@@ -322,8 +312,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       unawaited(updateHomeWidget());
     } else if (state == AppLifecycleState.resumed) {
       _load();
-      _syncCloud();
-      SupabaseBackup.schedulePending();
+      SupabaseBackup.start();
       unawaited(_loadFuturePayments());
     }
   }
@@ -386,44 +375,22 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     _openedFromShortcut = true;
     if (uri.host == 'add') {
       final type = uri.queryParameters['type'] == 'credit' ? 'credit' : 'debit';
+      setState(() => _tab = 0);
       _addManual(initialType: type);
     } else if (uri.host == 'untagged') {
       setState(() {
         _filter = 'untagged';
-        _selectedRemark = null;
+        _tab = 0;
+        _categoryFilter = {};
+        _accountFilter = null;
+        _range = null;
+        _rangeRows = _all;
+        _query = '';
+        _searchOpen = false;
       });
-      WidgetsBinding.instance.addPostFrameCallback((_) {
-        final ctx = _txnsKey.currentContext;
-        if (ctx != null) {
-          Scrollable.ensureVisible(ctx,
-              duration: const Duration(milliseconds: 300),
-              curve: Curves.easeOutCubic);
-        }
-      });
+      _scrollToTransactions();
     }
   }
-
-  /*
-  Future<void> _init({bool openSettings = false}) async {
-    _isLite = await isLiteFlavor();
-    if (_isLite) {
-      _smsOk = true;
-    } else {
-      _smsOk = await syncSms(openSettingsIfPermanentlyDenied: openSettings);
-      if (_smsOk) {
-        listenNew(onNew: () {
-          if (mounted) _load();
-        });
-      }
-    }
-    await _load();
-  }
-
-  Future<void> _resync() async {
-    setState(() => _loading = true);
-    await _init(openSettings: true);
-  }
-  */
 
   Future<String?> _askPdfPassword({
     bool wrongPassword = false,
@@ -565,7 +532,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Future<void> _importPdf() async {
+  Future<void> _importPdf({String? account}) async {
     var progressOpen = false;
     void setParsingDialog(bool open) {
       if (!mounted) return;
@@ -602,6 +569,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     try {
       final res = await importStatementPdf(
         askPassword: _askPdfPassword,
+        financeAccountId: account,
         onParsingStateChanged: setParsingDialog,
       );
       setParsingDialog(false);
@@ -615,6 +583,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (res.latestDateMs != null) {
         final dt = DateTime.fromMillisecondsSinceEpoch(res.latestDateMs!);
         _month = DateTime(dt.year, dt.month);
+        _range = null;
       }
       await _load();
       if (!mounted) return;
@@ -623,7 +592,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           context: context,
           builder: (ctx) => AlertDialog(
             icon: Icon(Icons.warning_amber_rounded,
-                color: Colors.orange.shade700, size: 32),
+                color: FinanceColors.of(ctx).warning, size: 32),
             shape:
                 RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
             title: const Text('Duplicate PDF detected'),
@@ -650,7 +619,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       if (res.skippedDuplicates > 0) {
         parts.add('${res.skippedDuplicates} duplicates skipped');
       }
-      _showSnack(parts.isNotEmpty ? parts.join(', ') : AppMessages.pdfUnsupported);
+      _showSnack(
+          parts.isNotEmpty ? parts.join(', ') : AppMessages.pdfUnsupported);
     } on PdfImportException catch (e) {
       setParsingDialog(false);
       _showSnack(e.message);
@@ -663,47 +633,58 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   }
 
   Future<void> _load() async {
+    final request = ++_loadRequest;
     final from = _month.millisecondsSinceEpoch;
     final to = DateTime(_month.year, _month.month + 1).millisecondsSinceEpoch;
-
+    final range = _range;
     try {
-      final results = await Future.wait<dynamic>([
-        DB.totals(from, to),
-        DB.spendByRemark(from, to),
-        DB.untagged(from, to),
+      final results = await Future.wait([
         DB.all(from, to),
         DB.bankBalances(from),
+        FinanceAccounts.list(),
+        if (range != null)
+          DB.all(
+              range.start.millisecondsSinceEpoch,
+              DateTime(range.end.year, range.end.month, range.end.day + 1)
+                  .millisecondsSinceEpoch),
       ]);
-
-      final totals = results[0] as Map<String, double>;
-      final byRemark = results[1] as List<Rec>;
-      final untagged = results[2] as List<Rec>;
-      final all = results[3] as List<Rec>;
-      final balances = results[4] as List<Rec>;
-
-      if (!mounted) return;
+      if (!mounted || request != _loadRequest) return;
+      final rows = results[0] as List<Rec>;
+      var spent = 0.0;
+      var received = 0.0;
+      for (final row in rows) {
+        if (row['type'] == 'debit') spent += row['amount'] as num;
+        if (row['type'] == 'credit') received += row['amount'] as num;
+      }
       setState(() {
-        _spentTotal = totals['debit'] ?? 0;
-        _recvTotal = totals['credit'] ?? 0;
-        _byRemark = byRemark;
-        _untagged = untagged;
-        _all = all;
-        _selectedEntries.retainAll(all.map((row) => row['ref'] as String));
-        _bankBalances = balances;
+        _spentTotal = spent;
+        _recvTotal = received;
+        _all = rows;
+        _rangeRows = range == null ? rows : results[3] as List<Rec>;
+        _bankBalances = results[1] as List<Rec>;
+        _accounts = results[2] as List<FinanceAccount>;
+        _selectedEntries
+            .retainAll(_rangeRows.map((row) => row['ref'] as String));
         _loading = false;
+        _loadFailed = false;
+        _version++;
       });
     } catch (_) {
-      if (!mounted) return;
-      setState(() => _loading = false);
+      if (!mounted || request != _loadRequest) return;
+      setState(() {
+        _loading = false;
+        _loadFailed = true;
+      });
     }
   }
 
-  void _shift(int d) {
+  void _shift(int direction) {
     setState(() {
-      _month = DateTime(_month.year, _month.month + d);
+      _month = DateTime(_month.year, _month.month + direction);
+      _range = null;
       _loading = true;
     });
-    _load();
+    unawaited(_load());
   }
 
   // ---------- dialogs ----------
@@ -765,22 +746,37 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     await _load();
   }
 
-  Future<void> _addManual({String initialType = 'debit'}) async {
+  Future<void> _addManual(
+      {String initialType = 'debit', String? account, Rec? existing}) async {
     if (_addDialogOpen) return;
     _addDialogOpen = true;
-    final amt = TextEditingController();
-    final rem = TextEditingController();
-    var type = initialType;
-    var paymentType = 'cash';
+    final amt = TextEditingController(text: existing?['amount']?.toString());
+    final rem = TextEditingController(text: existing?['remark']?.toString());
+    var type = existing?['type'] as String? ?? initialType;
+    final oldParty = existing?['party'] as String?;
+    final imported =
+        oldParty != null && oldParty != 'cash' && oldParty != 'online';
+    var paymentType =
+        oldParty == null || oldParty == 'cash' ? 'cash' : 'online';
+    final today = DateUtils.dateOnly(DateTime.now());
+    final originalDate = existing == null
+        ? null
+        : DateTime.fromMillisecondsSinceEpoch(existing['date'] as int);
+    var entryDate = DateUtils.dateOnly(originalDate ?? today);
+    var accountId = existing?['finance_account_id'] as String? ?? account;
+    final choices =
+        _accounts.where((a) => !a.archived || a.id == accountId).toList();
+    if (!choices.any((a) => a.id == accountId)) accountId = null;
     String? inlineError;
-    final ok = await showDialog<bool>(
+    final ok = await showDialog<Object>(
       context: context,
       builder: (ctx) => StatefulBuilder(
         builder: (ctx, setS) => AlertDialog(
           scrollable: true,
           shape:
               RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title: const Text('Add entry'),
+          title:
+              Text(existing == null ? 'Add transaction' : 'Edit transaction'),
           content: Column(
             mainAxisSize: MainAxisSize.min,
             children: [
@@ -832,6 +828,28 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                 ),
               ),
               const SizedBox(height: 12),
+              ListTile(
+                contentPadding: EdgeInsets.zero,
+                title: const Text('Date'),
+                subtitle: Text(DateUtils.isSameDay(entryDate, today)
+                    ? 'Today'
+                    : DateFormat.yMMMd().format(entryDate)),
+                trailing: const Icon(Icons.calendar_today_outlined),
+                onTap: () async {
+                  FocusScope.of(ctx).unfocus();
+                  final picked = await showDatePicker(
+                    context: ctx,
+                    initialDate: entryDate,
+                    firstDate: DateTime(1900),
+                    lastDate: entryDate.isAfter(today) ? entryDate : today,
+                    helpText: 'Entry date',
+                  );
+                  if (picked != null && ctx.mounted) {
+                    setS(() => entryDate = picked);
+                  }
+                },
+              ),
+              const SizedBox(height: 12),
               Column(
                 crossAxisAlignment: CrossAxisAlignment.stretch,
                 children: [
@@ -863,6 +881,24 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ],
               ),
+              if (choices.isNotEmpty) ...[
+                const SizedBox(height: 12),
+                DropdownButtonFormField<String>(
+                  initialValue: accountId,
+                  isExpanded: true,
+                  decoration:
+                      const InputDecoration(labelText: 'Account (optional)'),
+                  items: [
+                    const DropdownMenuItem(
+                        value: null, child: Text('No account')),
+                    for (final a in choices)
+                      DropdownMenuItem(
+                          value: a.id,
+                          child: Text(a.name, overflow: TextOverflow.ellipsis)),
+                  ],
+                  onChanged: (value) => setS(() => accountId = value),
+                ),
+              ],
               if (inlineError != null) ...[
                 const SizedBox(height: 10),
                 Text(
@@ -876,31 +912,82 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             ],
           ),
           actions: [
+            if (existing != null &&
+                _accounts.where((a) => !a.archived).length >= 2)
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'transfer'),
+                  child: const Text('Record as transfer')),
+            if (imported)
+              TextButton(
+                  onPressed: () => Navigator.pop(ctx, 'tag'),
+                  child: const Text('Tag payee')),
             TextButton(
                 onPressed: () => Navigator.pop(ctx, false),
                 child: const Text('Cancel')),
             FilledButton(
                 onPressed: () {
                   final a = double.tryParse(amt.text.trim());
-                  if (a == null || a <= 0) {
+                  if (a == null || !a.isFinite || a <= 0) {
                     setS(() => inlineError = AppMessages.enterValidAmount);
                     return;
                   }
-                  if (rem.text.trim().isEmpty) {
+                  if (existing == null && rem.text.trim().isEmpty) {
                     setS(() => inlineError = AppMessages.enterRemark);
                     return;
                   }
                   Navigator.pop(ctx, true);
                 },
-                child: const Text('Add')),
+                child: Text(existing == null ? 'Add' : 'Save')),
           ],
         ),
       ),
     );
+    final a = double.tryParse(amt.text.trim());
+    final remark = rem.text;
+    // The dialog keeps its field state through the closing transition.
+    unawaited(Future<void>.delayed(const Duration(milliseconds: 350), () {
+      amt.dispose();
+      rem.dispose();
+    }));
     _addDialogOpen = false;
-    if (ok != true) return;
-    final a = double.parse(amt.text.trim());
-    await DB.addManual(a, type, rem.text, party: paymentType);
+    if (ok == 'transfer' && mounted) {
+      if (await showTransferEditor(context, _accounts, existing: existing) &&
+          mounted) {
+        await _load();
+      }
+      return;
+    }
+    if (ok == 'tag' && imported && mounted) {
+      await _tag(oldParty, initial: existing?['remark'] as String?);
+      return;
+    }
+    if (ok != true || a == null || !mounted) return;
+    final date = DateUtils.isSameDay(entryDate, originalDate)
+        ? originalDate
+        : DateUtils.isSameDay(entryDate, today)
+            ? DateTime.now()
+            : entryDate;
+    try {
+      if (existing == null) {
+        await DB.addManual(a, type, remark,
+            party: paymentType, date: date, financeAccountId: accountId);
+      } else {
+        await DB.editTransaction(existing['ref'] as String,
+            amount: a,
+            type: type,
+            remark: remark,
+            party: imported ? oldParty : paymentType,
+            date: date!,
+            financeAccountId: accountId);
+      }
+    } catch (_) {
+      _showSnack('Could not save the transaction');
+      return;
+    }
+    if (!mounted) return;
+    if (_month.year != entryDate.year || _month.month != entryDate.month) {
+      setState(() => _month = DateTime(entryDate.year, entryDate.month));
+    }
     await _load();
   }
 
@@ -920,14 +1007,16 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     });
   }
 
-  Future<void> _confirmDeleteEntries() async {
-    if (_deletingEntries || _selectedEntries.isEmpty) return;
-    final refs = _selectedEntries.toList();
+  Future<void> _confirmDeleteEntries([List<String>? entries]) async {
+    if (_deletingEntries) return;
+    final refs = entries ?? _selectedEntries.toList();
+    if (refs.isEmpty) return;
     final count = refs.length;
+    final colors = Theme.of(context).colorScheme;
     final ok = await showDialog<bool>(
       context: context,
       builder: (ctx) => AlertDialog(
-        icon: Icon(Icons.delete_outline_rounded, color: _red),
+        icon: Icon(Icons.delete_outline_rounded, color: colors.error),
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
         title:
             Text(count == 1 ? 'Delete this entry?' : 'Delete $count entries?'),
@@ -938,7 +1027,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
               onPressed: () => Navigator.pop(ctx, false),
               child: const Text('Cancel')),
           FilledButton(
-              style: FilledButton.styleFrom(backgroundColor: _red),
+              style: FilledButton.styleFrom(
+                backgroundColor: colors.error,
+                foregroundColor: colors.onError,
+              ),
               onPressed: () => Navigator.pop(ctx, true),
               child: const Text('Delete')),
         ],
@@ -964,7 +1056,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   // ---------- build ----------
 
   Future<_AccountAction?> _openAccountMenu({bool guiding = false}) {
-    final user = CloudSync.currentUser;
+    final user = FirebaseSession.currentUser;
     final name = user?.displayName?.trim();
     final contacts = [
       user?.email,
@@ -985,139 +1077,100 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           top: false,
           child: SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 8),
-            child: ValueListenableBuilder<SyncState>(
-              valueListenable: CloudSync.syncState,
-              builder: (context, state, child) {
-                final syncing = state == SyncState.syncing;
-                final syncFailed =
-                    state == SyncState.failed || state == SyncState.offline;
-                return Column(
-                  mainAxisSize: MainAxisSize.min,
-                  crossAxisAlignment: CrossAxisAlignment.start,
-                  children: [
-                    Padding(
-                      padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          Text(
-                            name == null || name.isEmpty ? 'Account' : name,
-                            style: theme.textTheme.titleMedium,
-                          ),
-                          for (final contact in contacts) Text(contact),
-                          const SizedBox(height: 4),
-                          Semantics(
-                            liveRegion: true,
-                            child: Text(
-                              state == SyncState.offline
-                                  ? 'Offline'
-                                  : CloudSync.statusText,
-                              style: theme.textTheme.bodySmall?.copyWith(
-                                color: syncFailed
-                                    ? scheme.error
-                                    : scheme.onSurfaceVariant,
-                              ),
-                            ),
-                          ),
-                        ],
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                Padding(
+                  padding: const EdgeInsets.fromLTRB(20, 4, 20, 12),
+                  child: Column(
+                    crossAxisAlignment: CrossAxisAlignment.start,
+                    children: [
+                      Text(
+                        name == null || name.isEmpty ? 'Account' : name,
+                        style: theme.textTheme.titleMedium,
                       ),
-                    ),
-                    const Divider(height: 1),
-                    if (guiding) ...[
-                      Padding(
-                        padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                        child: ClipRRect(
-                          borderRadius: BorderRadius.circular(20),
-                          child: TourBanner(
-                            title: 'Account menu guide',
-                            icon: Icons.person_outline_rounded,
-                            onSkip: () => Navigator.pop(
-                              sheetContext,
-                              _AccountAction.skipGuide,
-                            ),
-                          ),
-                        ),
-                      ),
-                      const SizedBox(height: 4),
+                      for (final contact in contacts) Text(contact),
                     ],
-                    ListTile(
-                      leading: syncing
-                          ? const SizedBox.square(
-                              dimension: 20,
-                              child: CircularProgressIndicator(strokeWidth: 2),
-                            )
-                          : const Icon(Icons.sync_rounded),
-                      title: const Text('Sync now'),
-                      subtitle: guiding
-                          ? const Text(
-                              'Sync your transactions with your cloud account.',
-                            )
-                          : null,
-                      onTap: guiding || syncing
-                          ? null
-                          : () => _syncCloud(manual: true),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.summarize_outlined),
-                      title: const Text('Month report'),
-                      subtitle: guiding
-                          ? const Text(
-                              'View, share, save, or print your monthly PDF.',
-                            )
-                          : null,
-                      onTap: guiding
-                          ? null
-                          : () => Navigator.pop(
-                                sheetContext,
-                                _AccountAction.monthReport,
-                              ),
-                    ),
-                    ListTile(
-                      leading: const Icon(Icons.settings_outlined),
-                      title: const Text('Settings'),
-                      subtitle: guiding
-                          ? const Text(
-                              'Manage App Lock, privacy, sync, and reports.',
-                            )
-                          : null,
-                      onTap: () => Navigator.pop(
-                        sheetContext,
-                        _AccountAction.settings,
-                      ),
-                    ),
-                    ListTile(
-                      leading: Icon(Icons.logout_rounded, color: scheme.error),
-                      title: Text(
-                        'Sign out',
-                        style: TextStyle(color: scheme.error),
-                      ),
-                      subtitle: guiding
-                          ? const Text('Sign out of your account on this phone.')
-                          : null,
-                      onTap: guiding
-                          ? null
-                          : () => Navigator.pop(
-                                sheetContext,
-                                _AccountAction.signOut,
-                              ),
-                    ),
-                    if (guiding)
-                      Align(
-                        alignment: AlignmentDirectional.centerEnd,
-                        child: Padding(
-                          padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                          child: FilledButton(
-                            onPressed: () => Navigator.pop(
-                              sheetContext,
-                              _AccountAction.settings,
-                            ),
-                            child: const Text('Open Settings'),
-                          ),
+                  ),
+                ),
+                const Divider(height: 1),
+                if (guiding) ...[
+                  Padding(
+                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(20),
+                      child: TourBanner(
+                        title: 'Account menu guide',
+                        icon: Icons.person_outline_rounded,
+                        onSkip: () => Navigator.pop(
+                          sheetContext,
+                          _AccountAction.skipGuide,
                         ),
                       ),
-                  ],
-                );
-              },
+                    ),
+                  ),
+                  const SizedBox(height: 4),
+                ],
+                ListTile(
+                  leading: const Icon(Icons.summarize_outlined),
+                  title: const Text('Month report'),
+                  subtitle: guiding
+                      ? const Text(
+                          'View, share, save, or print your monthly PDF.',
+                        )
+                      : null,
+                  onTap: guiding
+                      ? null
+                      : () => Navigator.pop(
+                            sheetContext,
+                            _AccountAction.monthReport,
+                          ),
+                ),
+                ListTile(
+                  leading: const Icon(Icons.settings_outlined),
+                  title: const Text('Settings'),
+                  subtitle: guiding
+                      ? const Text(
+                          'Manage privacy, backups, and reports.',
+                        )
+                      : null,
+                  onTap: () => Navigator.pop(
+                    sheetContext,
+                    _AccountAction.settings,
+                  ),
+                ),
+                ListTile(
+                  leading: Icon(Icons.logout_rounded, color: scheme.error),
+                  title: Text(
+                    'Sign out',
+                    style: TextStyle(color: scheme.error),
+                  ),
+                  subtitle: guiding
+                      ? const Text('Sign out of your account on this phone.')
+                      : null,
+                  onTap: guiding
+                      ? null
+                      : () => Navigator.pop(
+                            sheetContext,
+                            _AccountAction.signOut,
+                          ),
+                ),
+                if (guiding)
+                  Align(
+                    alignment: AlignmentDirectional.centerEnd,
+                    child: Padding(
+                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
+                      child: FilledButton(
+                        onPressed: () => Navigator.pop(
+                          sheetContext,
+                          _AccountAction.settings,
+                        ),
+                        child: const Text('Open Settings'),
+                      ),
+                    ),
+                  ),
+              ],
             ),
           ),
         );
@@ -1133,12 +1186,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case _AccountAction.monthReport:
         await _openMonthReport(_month);
       case _AccountAction.settings:
-        final replay = await Navigator.of(context).push<bool>(
-          MaterialPageRoute(
-            builder: (_) => SettingsScreen(selectedMonth: _month),
-          ),
-        );
-        await _maybeShowGuide(replay: replay == true);
+        setState(() => _tab = 3);
       case _AccountAction.signOut:
         await _signOut();
       case _AccountAction.skipGuide:
@@ -1148,100 +1196,341 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   @override
   Widget build(BuildContext context) {
-    final now = DateTime.now();
-    final canNext = _month.isBefore(DateTime(now.year, now.month));
     final scheme = Theme.of(context).colorScheme;
-    final page = Scaffold(
-      appBar: _selectingEntries ? _entrySelectionBar() : AppBar(
-        centerTitle: true,
-        scrolledUnderElevation: 0,
-        leading: IconButton(
-          key: _guideAnchors[HomeGuideTarget.account],
-          tooltip: 'Account',
-          onPressed: _showAccountMenu,
-          icon: CircleAvatar(
-            radius: 15,
-            backgroundColor: scheme.primaryContainer,
-            child: Icon(
-              Icons.person_outline_rounded,
-              size: 18,
-              color: scheme.onPrimaryContainer,
-            ),
-          ),
-        ),
-        titleSpacing: 0,
-        title: FittedBox(
-          fit: BoxFit.scaleDown,
-          child: Container(
-            key: _guideAnchors[HomeGuideTarget.month],
-            decoration: BoxDecoration(
-              color: scheme.surfaceContainerHighest.withValues(alpha: 0.6),
-              borderRadius: BorderRadius.circular(24),
-            ),
-            child: Row(
-              mainAxisSize: MainAxisSize.min,
-              children: [
-                IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.chevron_left),
-                    onPressed: () => _shift(-1)),
-                Text(DateFormat('MMM yyyy').format(_month),
-                    style: const TextStyle(
-                        fontSize: 15, fontWeight: FontWeight.w700)),
-                IconButton(
-                    visualDensity: VisualDensity.compact,
-                    icon: const Icon(Icons.chevron_right),
-                    onPressed: canNext ? () => _shift(1) : null),
-              ],
-            ),
-          ),
-        ),
-        actions: [
-          IconButton(
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.summarize_outlined),
-              tooltip: 'Month report',
-              onPressed: () => _openMonthReport(_month)),
-          IconButton(
-              key: _guideAnchors[HomeGuideTarget.sms],
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.content_paste_outlined),
-              tooltip: 'Paste SMS',
-              onPressed: _pasteSms),
-          IconButton(
-              key: _guideAnchors[HomeGuideTarget.statement],
-              visualDensity: VisualDensity.compact,
-              icon: const Icon(Icons.picture_as_pdf_outlined),
-              tooltip: 'Import bank statement PDF',
-              onPressed: _importPdf),
-        ],
-      ),
-      body: Stack(
-        children: [
-          if (_loading)
-            const _HomeSkeleton()
-          else
-            _unifiedScreen(),
-          if (!_selectingEntries)
-            Positioned(
-              left: 16,
-              right: 16,
-              bottom: 20,
-              child: SafeArea(
-                top: false,
-                child: _floatingBottomBar(),
-              ),
-            ),
-        ],
-      ),
-    );
     return PopScope(
-      canPop: !_selectingEntries,
-      onPopInvokedWithResult: (didPop, _) {
-        if (!didPop && _selectingEntries) _stopSelectingEntries();
+      canPop: !_selectingEntries && _tab == 0,
+      onPopInvokedWithResult: (popped, _) {
+        if (popped) return;
+        if (_selectingEntries) {
+          _stopSelectingEntries();
+        } else if (_tab != 0) {
+          setState(() => _tab = 0);
+        }
       },
-      child: page,
+      child: Scaffold(
+        backgroundColor: Color.alphaBlend(
+            scheme.primary.withValues(alpha: .045), scheme.surface),
+        appBar: _selectingEntries
+            ? _entrySelectionBar()
+            : _tab == 0
+                ? _header()
+                : null,
+        body: SafeArea(
+            top: false,
+            bottom: false,
+            child: IndexedStack(index: _tab, children: [
+              _dashboard(),
+              FuturePaymentsScreen(
+                key: _futurePaymentsKey,
+                owner: widget.futurePaymentsOwner ?? FirebaseSession.uid,
+                embedded: true,
+                refreshVersion: SupabaseBackup.restoredData.value,
+                onPaymentsChanged: (payments) =>
+                    setState(() => _futurePayments = payments),
+              ),
+              ReportsScreen(
+                  month: _month, version: _version, accounts: _accounts),
+              SettingsScreen(
+                  selectedMonth: _month,
+                  onReplay: () {
+                    setState(() => _tab = 0);
+                    WidgetsBinding.instance.addPostFrameCallback(
+                        (_) => _maybeShowGuide(replay: true));
+                  },
+                  actions: [
+                    (Icons.person_outline, 'User profile', _showAccountMenu),
+                    (
+                      Icons.account_balance_wallet_outlined,
+                      'Manage accounts',
+                      _openAccounts
+                    ),
+                    (
+                      Icons.label_outline,
+                      'Manage categories',
+                      _manageCategories
+                    ),
+                    (
+                      Icons.cloud_outlined,
+                      'Cloud sync, backup and restore',
+                      _showSync
+                    ),
+                    (
+                      Icons.download_outlined,
+                      'Import and export',
+                      _showDataMenu
+                    ),
+                    (
+                      Icons.notifications_outlined,
+                      'Payment reminders',
+                      _openFuturePayments
+                    ),
+                    (Icons.currency_rupee, 'Currency display', _showCurrency),
+                    (
+                      Icons.info_outline,
+                      'About Spend Tracker',
+                      () => showAboutDialog(
+                          context: context, applicationName: 'Spend Tracker')
+                    ),
+                    (Icons.logout, 'Log out', _signOut),
+                  ]),
+            ])),
+        bottomNavigationBar: _selectingEntries
+            ? null
+            : DashboardNavigation(
+                index: _tab,
+                onSelect: (tab) => setState(() => _tab = tab),
+                addTooltip:
+                    _tab == 1 ? 'Add future payment' : 'Add transaction',
+                onAdd: _tab == 1
+                    ? () => _futurePaymentsKey.currentState?.addPayment()
+                    : _addManual,
+                addKey: _guideAnchors[HomeGuideTarget.manual],
+              ),
+      ),
     );
+  }
+
+  PreferredSizeWidget _header() {
+    const foreground = Colors.white;
+    const controlTint = Color(0x1FFFFFFF);
+    final now = DateTime.now();
+
+    return CurvedGradientAppBar(
+      automaticallyImplyLeading: false,
+      titleSpacing: 0,
+      titleWidget: LayoutBuilder(builder: (context, constraints) {
+        final actionWidth = (constraints.maxWidth / 7.5).clamp(36.0, 48.0);
+        final arrowWidth = actionWidth * .82;
+
+        Widget action(Widget child, {double? width}) => SizedBox(
+              width: width ?? actionWidth,
+              height: 48,
+              child: child,
+            );
+
+        return IconButtonTheme(
+          data: IconButtonThemeData(
+              style: IconButton.styleFrom(
+            foregroundColor: foreground,
+            disabledForegroundColor: foreground.withValues(alpha: .42),
+            iconSize: 23,
+            minimumSize: Size.zero,
+            padding: EdgeInsets.zero,
+            tapTargetSize: MaterialTapTargetSize.shrinkWrap,
+          )),
+          child: Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 4),
+            child: Row(children: [
+              action(IconButton(
+                key: _guideAnchors[HomeGuideTarget.account],
+                tooltip: 'Account',
+                onPressed: _showAccountMenu,
+                icon: const CircleAvatar(
+                  radius: 16,
+                  backgroundColor: controlTint,
+                  child:
+                      Icon(Icons.person_outline, size: 22, color: foreground),
+                ),
+              )),
+              Expanded(
+                child: Material(
+                  key: _guideAnchors[HomeGuideTarget.month],
+                  color: controlTint,
+                  borderRadius: BorderRadius.circular(24),
+                  clipBehavior: Clip.antiAlias,
+                  child: Row(children: [
+                    action(
+                        IconButton(
+                          tooltip: 'Previous month',
+                          onPressed: () => _shift(-1),
+                          icon: const Icon(Icons.chevron_left),
+                        ),
+                        width: arrowWidth),
+                    Expanded(
+                      child: FittedBox(
+                        fit: BoxFit.scaleDown,
+                        child: Text(
+                          DateFormat('MMM yyyy').format(_month),
+                          maxLines: 1,
+                          style: const TextStyle(
+                            color: foreground,
+                            fontSize: 15,
+                            fontWeight: FontWeight.w600,
+                          ),
+                        ),
+                      ),
+                    ),
+                    action(
+                        IconButton(
+                          tooltip: 'Next month',
+                          onPressed:
+                              _month.isBefore(DateTime(now.year, now.month))
+                                  ? () => _shift(1)
+                                  : null,
+                          icon: const Icon(Icons.chevron_right),
+                        ),
+                        width: arrowWidth),
+                  ]),
+                ),
+              ),
+              action(CloudStatusButton(
+                  onPressed: _showSync, foregroundColor: foreground)),
+              action(KeyedSubtree(
+                key: _guideAnchors[HomeGuideTarget.sms],
+                child: PopupMenuButton<int>(
+                  key: _guideAnchors[HomeGuideTarget.statement],
+                  tooltip: 'Import and export',
+                  icon: const Icon(Icons.download_outlined),
+                  iconColor: foreground,
+                  iconSize: 23,
+                  padding: EdgeInsets.zero,
+                  onSelected: _dataAction,
+                  itemBuilder: (_) => [
+                    for (final entry in _dataItems.entries)
+                      PopupMenuItem(value: entry.key, child: Text(entry.value)),
+                  ],
+                ),
+              )),
+              action(PopupMenuButton<int>(
+                tooltip: 'More options',
+                icon: const Icon(Icons.more_vert),
+                iconColor: foreground,
+                iconSize: 23,
+                padding: EdgeInsets.zero,
+                onSelected: (value) {
+                  if (value == 0) {
+                    _handleWidgetUri(Uri.parse('spendtracker://untagged'));
+                  } else {
+                    _load();
+                  }
+                },
+                itemBuilder: (_) => const [
+                  PopupMenuItem(value: 0, child: Text('Untagged transactions')),
+                  PopupMenuItem(value: 1, child: Text('Refresh dashboard')),
+                ],
+              )),
+            ]),
+          ),
+        );
+      }),
+    );
+  }
+
+  Map<int, String> get _dataItems => {
+        0: 'Import bank statement PDF',
+        1: 'Paste bank SMS',
+        if (_inboxAvailable) 2: 'Import SMS from inbox',
+        3: 'Export month report as PDF',
+      };
+
+  Future<void> _showDataMenu() async {
+    final choice = await showModalBottomSheet<int>(
+        context: context,
+        builder: (sheet) => SafeArea(
+                child: Column(mainAxisSize: MainAxisSize.min, children: [
+              for (final entry in _dataItems.entries)
+                ListTile(
+                    title: Text(entry.value),
+                    onTap: () => Navigator.pop(sheet, entry.key)),
+            ])));
+    if (choice != null && mounted) await _dataAction(choice);
+  }
+
+  Future<void> _dataAction(int action) async {
+    switch (action) {
+      case 0:
+        final active = _accounts.where((a) => !a.archived).toList();
+        String? account;
+        if (active.isNotEmpty) {
+          account = await showDialog<String>(
+              context: context,
+              builder: (dialog) => SimpleDialog(
+                      title: const Text('Import into account'),
+                      children: [
+                        SimpleDialogOption(
+                            onPressed: () => Navigator.pop(dialog, ''),
+                            child: const Text('Statement only')),
+                        for (final a in active)
+                          SimpleDialogOption(
+                              onPressed: () => Navigator.pop(dialog, a.id),
+                              child: Text(a.name)),
+                      ]));
+          if (account == null || !mounted) return;
+        }
+        await _importPdf(account: account == '' ? null : account);
+      case 1:
+        await _pasteSms();
+      case 2:
+        try {
+          if (!await syncSms()) {
+            _showSnack('SMS permission was denied');
+            return;
+          }
+          await _load();
+          _showSnack('SMS import finished');
+        } catch (_) {
+          _showSnack('Could not import messages');
+        }
+      case 3:
+        await _openMonthReport(_month);
+    }
+  }
+
+  void _showSync() => showCloudStatus(context);
+
+  Future<void> _showCurrency() async {
+    final choice = await showDialog<CurrencyDisplay>(
+        context: context,
+        builder: (dialog) =>
+            SimpleDialog(title: const Text('Currency display'), children: [
+              for (final option in CurrencyDisplay.values)
+                SimpleDialogOption(
+                  onPressed: () => Navigator.pop(dialog, option),
+                  child: Row(children: [
+                    Icon(option == CurrencyDisplay.current
+                        ? Icons.radio_button_checked
+                        : Icons.radio_button_unchecked),
+                    const SizedBox(width: 12),
+                    Text('${option.prefix}1,250'),
+                  ]),
+                ),
+            ]));
+    if (choice == null || !mounted) return;
+    try {
+      await choice.save();
+      if (mounted) setState(() {});
+    } catch (_) {
+      _showSnack('Could not save currency display');
+    }
+  }
+
+  Future<void> _manageCategories() async {
+    final categories = await DB.categories();
+    if (!mounted) return;
+    final selected = await showDialog<String>(
+        context: context,
+        builder: (dialog) =>
+            SimpleDialog(title: const Text('Manage categories'), children: [
+              if (categories.isEmpty)
+                const Padding(
+                    padding: EdgeInsets.all(16),
+                    child:
+                        Text('Add or tag a transaction to create a category')),
+              for (final category in categories)
+                SimpleDialogOption(
+                    onPressed: () => Navigator.pop(dialog, category),
+                    child: Text(categoryLabel(category))),
+            ]));
+    if (selected == null || !mounted) return;
+    final name = await _askRemark('Rename category', initial: selected);
+    if (name == null || !mounted) return;
+    try {
+      await DB.renameCategory(selected, name);
+      _categoryFilter = {};
+      await _load();
+    } catch (_) {
+      _showSnack('Could not rename the category');
+    }
   }
 
   AppBar _entrySelectionBar() => AppBar(
@@ -1256,762 +1545,403 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
             tooltip: 'Delete selected entries',
             onPressed: _selectedEntries.isEmpty || _deletingEntries
                 ? null
-                : _confirmDeleteEntries,
+                : () => _confirmDeleteEntries(),
             icon: const Icon(Icons.delete_outline_rounded),
           ),
         ],
       );
 
-  Widget _floatingBottomBar() {
-    final scheme = Theme.of(context).colorScheme;
-    final isDark = Theme.of(context).brightness == Brightness.dark;
-    final hasData = _all.isNotEmpty;
-    final tabs = <({
-      String key,
-      String label,
-      IconData icon,
-      IconData activeIcon,
-      int? count,
-      bool alert,
-    })>[
-      (
-        key: 'all',
-        label: 'All',
-        icon: Icons.receipt_long_outlined,
-        activeIcon: Icons.receipt_long_rounded,
-        count: _all.length,
-        alert: false,
-      ),
-      (
-        key: 'debit',
-        label: 'Spent',
-        icon: Icons.arrow_upward_rounded,
-        activeIcon: Icons.arrow_upward_rounded,
-        count: null,
-        alert: false,
-      ),
-      (
-        key: 'credit',
-        label: 'Received',
-        icon: Icons.arrow_downward_rounded,
-        activeIcon: Icons.arrow_downward_rounded,
-        count: null,
-        alert: false,
-      ),
-      if (_untagged.isNotEmpty)
-        (
-          key: 'untagged',
-          label: 'Untagged',
-          icon: Icons.label_outline_rounded,
-          activeIcon: Icons.label_rounded,
-          count: _untagged.length,
-          alert: true,
-        ),
-    ];
-
-    final rawIndex = _selectedRemark != null
-        ? -1
-        : tabs.indexWhere((t) => t.key == _filter);
-    final activeIndex = rawIndex >= 0 ? rawIndex : 0;
-
-    return Row(
-      mainAxisAlignment:
-          hasData ? MainAxisAlignment.start : MainAxisAlignment.end,
-      children: [
-        if (hasData) ...[
-          Expanded(
-            child: Container(
-              decoration: BoxDecoration(
-                borderRadius: BorderRadius.circular(24),
-                boxShadow: [
-                  BoxShadow(
-                    color: Colors.black.withValues(alpha: isDark ? 0.32 : 0.10),
-                    blurRadius: 18,
-                    offset: const Offset(0, 6),
-                  ),
-                ],
-              ),
-              child: ClipRRect(
-                borderRadius: BorderRadius.circular(24),
-                child: BackdropFilter(
-                  filter: ImageFilter.blur(sigmaX: 18, sigmaY: 18),
-                  child: Container(
-                    padding: const EdgeInsets.all(4),
-                    decoration: BoxDecoration(
-                      gradient: LinearGradient(
-                        begin: Alignment.topLeft,
-                        end: Alignment.bottomRight,
-                        colors: [
-                          scheme.surface.withValues(alpha: isDark ? 0.72 : 0.82),
-                          scheme.surfaceContainerHighest
-                              .withValues(alpha: isDark ? 0.55 : 0.65),
-                        ],
-                      ),
-                      borderRadius: BorderRadius.circular(24),
-                      border: Border.all(
-                        color: Colors.white
-                            .withValues(alpha: isDark ? 0.14 : 0.7),
-                        width: 1.1,
-                      ),
-                    ),
-                    child: LayoutBuilder(
-                      builder: (context, constraints) {
-                        final count = tabs.length;
-                        final pillW = constraints.maxWidth / count;
-                        final showIndicator = _selectedRemark == null;
-                        return Stack(
-                          alignment: Alignment.centerLeft,
-                          children: [
-                            if (showIndicator)
-                              AnimatedPositioned(
-                                duration: const Duration(milliseconds: 360),
-                                curve: Curves.easeOutBack,
-                                left: activeIndex * pillW,
-                                top: 0,
-                                bottom: 0,
-                                width: pillW,
-                                child: TweenAnimationBuilder<double>(
-                                  key: ValueKey<int>(activeIndex),
-                                  tween: Tween(begin: 0.88, end: 1.0),
-                                  duration: const Duration(milliseconds: 320),
-                                  curve: Curves.elasticOut,
-                                  builder: (_, scale, child) => Transform.scale(
-                                    scaleX: scale,
-                                    scaleY: 1.0 + (1.0 - scale) * 0.45,
-                                    child: child,
-                                  ),
-                                  child: Container(
-                                    decoration: BoxDecoration(
-                                      gradient: LinearGradient(
-                                        begin: Alignment.topCenter,
-                                        end: Alignment.bottomCenter,
-                                        colors: [
-                                          scheme.primaryContainer
-                                              .withValues(alpha: 0.92),
-                                          scheme.primary
-                                              .withValues(alpha: 0.22),
-                                        ],
-                                      ),
-                                      borderRadius: BorderRadius.circular(19),
-                                      border: Border.all(
-                                        color: Colors.white.withValues(
-                                            alpha: isDark ? 0.24 : 0.75),
-                                        width: 1,
-                                      ),
-                                      boxShadow: [
-                                        BoxShadow(
-                                          color: scheme.primary
-                                              .withValues(alpha: 0.18),
-                                          blurRadius: 10,
-                                          offset: const Offset(0, 2),
-                                        ),
-                                      ],
-                                    ),
-                                  ),
-                                ),
-                              ),
-                            Row(
-                              children: [
-                                for (final t in tabs)
-                                  _filterPill(
-                                    t.key,
-                                    t.label,
-                                    t.icon,
-                                    t.activeIcon,
-                                    t.count,
-                                    alert: t.alert,
-                                  ),
-                              ],
-                            ),
-                          ],
-                        );
-                      },
-                    ),
-                  ),
-                ),
-              ),
-            ),
-          ),
-          const SizedBox(width: 8),
-        ],
-        _floatingAddButton(),
+  Widget _dashboard() {
+    if (_loading) return const Center(child: CircularProgressIndicator());
+    if (_loadFailed) {
+      return Center(
+          child: TextButton.icon(
+        onPressed: _load,
+        icon: const Icon(Icons.refresh),
+        label: const Text('Could not load transactions. Retry'),
+      ));
+    }
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final names = {for (final account in _accounts) account.id: account.name};
+    final breakdown = spendingCategories(_all, limit: 5);
+    final categoryNames = <String>{
+      for (final item in spendingCategories(_all)) ...item.categories,
+      for (final item in spendingCategories(_rangeRows)) ...item.categories,
+    };
+    final categoryColors = resolveCategoryColors(scheme, categoryNames);
+    final query = _query.trim().toLowerCase();
+    final groups = <DateTime, ({List<Rec> rows, double spent})>{};
+    for (final row in _rangeRows) {
+      final type = row['type'];
+      final category = transactionCategory(row);
+      if (_filter == 'untagged' && (category.isNotEmpty || type == 'self')) {
+        continue;
+      }
+      if ((_filter == 'debit' || _filter == 'credit') && type != _filter) {
+        continue;
+      }
+      if (_categoryFilter.isNotEmpty && !_categoryFilter.contains(category)) {
+        continue;
+      }
+      if (_accountFilter != null && !matchesAccount(row, _accountFilter!)) {
+        continue;
+      }
+      if (query.isNotEmpty &&
+          !'${row['party']} $category ${transactionAccount(row, names)} ${row['amount']}'
+              .toLowerCase()
+              .contains(query)) {
+        continue;
+      }
+      final date = DateUtils.dateOnly(
+          DateTime.fromMillisecondsSinceEpoch(row['date'] as int));
+      final group = groups.putIfAbsent(date, () => (rows: <Rec>[], spent: 0.0));
+      group.rows.add(row);
+      if (type == 'debit') {
+        groups[date] =
+            (rows: group.rows, spent: group.spent + (row['amount'] as num));
+      }
+    }
+    final items = <Object>[
+      for (final day in groups.entries) ...[
+        (day.key, day.value.spent),
+        ...day.value.rows
       ],
-    );
-  }
-
-  Widget _floatingAddButton() {
-    final scheme = Theme.of(context).colorScheme;
-    return Material(
-      key: _guideAnchors[HomeGuideTarget.manual],
-      color: scheme.primary,
-      elevation: 5,
-      shadowColor: scheme.primary.withValues(alpha: 0.35),
-      borderRadius: BorderRadius.circular(22),
-      child: InkWell(
-        borderRadius: BorderRadius.circular(22),
-        onTap: () {
-          HapticFeedback.vibrate();
-          _addManual();
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-          child: Row(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Icon(Icons.add_rounded, color: scheme.onPrimary, size: 18),
-              const SizedBox(width: 4),
-              Text(
-                'Add',
-                style: TextStyle(
-                  color: scheme.onPrimary,
-                  fontWeight: FontWeight.w700,
-                  fontSize: 13.5,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _unifiedScreen() {
-    final scheme = Theme.of(context).colorScheme;
-
-    // Filter transactions for the unified list
-    final filtered = _all.where((t) {
-      final type = t['type'] as String;
-      final remark = (t['remark'] as String?)?.trim();
-      final hasRemark = remark != null && remark.isNotEmpty;
-      if (_selectedRemark != null && remark != _selectedRemark) return false;
-      switch (_filter) {
-        case 'debit':
-          return type == 'debit';
-        case 'credit':
-          return type == 'credit';
-        case 'untagged':
-          return !hasRemark && type != 'self';
-        default:
-          return true;
-      }
-    }).toList();
-
-    // Group filtered transactions by day
-    final dayItems = <Object>[];
-    String? lastDay;
-    for (final t in filtered) {
-      final d = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
-      final key = DateFormat('yyyyMMdd').format(d);
-      if (key != lastDay) {
-        dayItems.add(DateFormat('EEE, d MMM yyyy').format(d));
-        lastDay = key;
-      }
-      dayItems.add(t);
-    }
-
-    final now = DateTime.now();
-    final isCurrentMonth =
-        _month.year == now.year && _month.month == now.month;
-    final reportMonth = _reportReadyMonth();
-
+    ];
     return RefreshIndicator(
-      onRefresh: _load,
-      child: ListView(
-        controller: _scrollCtrl,
-        physics: const AlwaysScrollableScrollPhysics(),
-        padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-        children: [
-          _heroCard(),
-          if (isCurrentMonth) ...[
-            const SizedBox(height: 12),
-            Card(
-              margin: EdgeInsets.zero,
-              child: ListTile(
-                key: _guideAnchors[HomeGuideTarget.payments],
-                leading: const Icon(Icons.event_note_outlined),
-                title: const Text('Future Payments'),
-                subtitle: Text(
-                  'Due in ${DateFormat('MMMM').format(FuturePayment.nextMonth(now))}',
-                ),
-                trailing: Text(
-                  FuturePayment.formatAmount(
-                    FuturePayment.nextMonthTotal(_futurePayments, now),
-                  ),
-                  style: Theme.of(context).textTheme.titleMedium,
-                ),
-                onTap: _openFuturePayments,
-              ),
-            ),
-          ],
-          if (reportMonth != null && _all.isNotEmpty) ...[
-            const SizedBox(height: 12),
-            Card(
-              elevation: 0,
-              margin: EdgeInsets.zero,
-              color: scheme.primaryContainer.withValues(alpha: 0.5),
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(18)),
-              clipBehavior: Clip.antiAlias,
-              child: ListTile(
-                onTap: () => _openMonthReport(reportMonth),
-                leading: CircleAvatar(
-                  backgroundColor: scheme.primary.withValues(alpha: 0.15),
-                  child: Icon(Icons.summarize_rounded,
-                      color: scheme.primary, size: 20),
-                ),
-                title: const Text(
-                  AppMessages.reportReadyTitle,
-                  style: TextStyle(fontWeight: FontWeight.w700, fontSize: 14),
-                ),
-                subtitle: Text(
-                  AppMessages.reportReadyBody(
-                    DateFormat('MMMM yyyy').format(reportMonth),
-                  ),
-                  style: TextStyle(
-                      fontSize: 12, color: scheme.onSurfaceVariant),
-                ),
-                trailing: Icon(Icons.chevron_right_rounded,
-                    color: scheme.primary),
-              ),
-            ),
-          ],
-          if (_all.isEmpty) ...[
-            const SizedBox(height: 16),
-            EmptyState(
-              icon: Icons.receipt_long_rounded,
-              title: isCurrentMonth
-                  ? AppMessages.emptyMonthTitle
-                  : AppMessages.emptySpecificMonth(
-                      DateFormat('MMMM yyyy').format(_month),
-                    ),
-              message: AppMessages.emptyMonthBody,
-              secondaryActionLabel: 'Import PDF',
-              onSecondaryAction: _importPdf,
-            ),
-          ] else ...[
-            if (_byRemark.isNotEmpty) ...[
-              const SizedBox(height: 16),
-              SizedBox(
-                height: 40,
-                child: ListView.separated(
-                  scrollDirection: Axis.horizontal,
-                  itemCount: _byRemark.length,
-                  separatorBuilder: (_, __) => const SizedBox(width: 8),
-                  itemBuilder: (_, i) {
-                    final r = _byRemark[i];
-                    final remark = r['remark'] as String;
-                    final selected = _selectedRemark == remark;
-                    return FilterChip(
-                      selected: selected,
-                      showCheckmark: false,
-                      avatar: Icon(_remarkIcon(remark), size: 16),
-                      label: Text('${_cap(remark)} ${_amount(r['total'])}'),
-                      shape: RoundedRectangleBorder(
-                          borderRadius: BorderRadius.circular(14)),
-                      onSelected: _selectingEntries
-                          ? null
-                          : (_) {
-                              HapticFeedback.heavyImpact();
-                              setState(() {
-                                _selectedRemark = selected ? null : remark;
-                                if (_selectedRemark != null) _filter = 'all';
-                              });
-                            },
-                    );
-                  },
-                ),
-              ),
-            ],
-            const SizedBox(height: 10),
-            SizedBox(key: _txnsKey, height: 0),
-            if (dayItems.isEmpty)
-              Padding(
-                padding: const EdgeInsets.only(top: 12),
-                child: _buildEmptyFilterState(),
-              )
-            else
-              for (final item in dayItems)
-                if (item is String)
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(4, 12, 4, 6),
-                    child: Text(
-                      item,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        letterSpacing: 0.4,
-                        color: scheme.onSurfaceVariant,
-                      ),
-                    ),
-                  )
-                else
-                  _unifiedTxnCard(item as Rec),
-          ],
-        ],
-      ),
-    );
-  }
-
-  Widget _buildEmptyFilterState() {
-    if (_selectedRemark != null) {
-      return EmptyState(
-        icon: Icons.search_off_rounded,
-        title: AppMessages.emptySearchTitle,
-        message: AppMessages.emptySearchBody,
-        actionLabel: 'Clear filter',
-        onAction: () => setState(() {
-          _selectedRemark = null;
-          _filter = 'all';
-        }),
-      );
-    }
-    switch (_filter) {
-      case 'untagged':
-        return const EmptyState(
-          icon: Icons.task_alt_rounded,
-          title: AppMessages.emptyFilterTitle,
-          message: AppMessages.emptyUntaggedBody,
-        );
-      case 'debit':
-        return const EmptyState(
-          icon: Icons.arrow_upward_rounded,
-          title: AppMessages.emptyFilterTitle,
-          message: AppMessages.emptySpentBody,
-        );
-      case 'credit':
-        return const EmptyState(
-          icon: Icons.arrow_downward_rounded,
-          title: AppMessages.emptyFilterTitle,
-          message: AppMessages.emptyReceivedBody,
-        );
-      default:
-        return EmptyState(
-          icon: Icons.search_off_rounded,
-          title: AppMessages.emptySearchTitle,
-          message: AppMessages.emptySearchBody,
-          actionLabel: 'Clear filter',
-          onAction: () => setState(() {
-            _selectedRemark = null;
-            _filter = 'all';
-          }),
-        );
-    }
-  }
-
-  Widget _filterPill(
-    String key,
-    String label,
-    IconData icon,
-    IconData activeIcon,
-    int? count, {
-    bool alert = false,
-  }) {
-    final scheme = Theme.of(context).colorScheme;
-    final selected = _filter == key && _selectedRemark == null;
-    final fg = selected
-        ? scheme.onPrimaryContainer
-        : (alert ? _red : scheme.onSurfaceVariant);
-    return Expanded(
-      child: GestureDetector(
-        behavior: HitTestBehavior.opaque,
-        onTap: () {
-          HapticFeedback.heavyImpact();
-          setState(() {
-            _filter = key;
-            _selectedRemark = null;
-          });
-        },
-        child: Padding(
-          padding: const EdgeInsets.symmetric(horizontal: 2, vertical: 6),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Stack(
-                clipBehavior: Clip.none,
-                children: [
-                  Icon(
-                    selected ? activeIcon : icon,
-                    size: 18,
-                    color: fg,
-                  ),
-                  if (count != null && count > 0)
-                    Positioned(
-                      right: -12,
-                      top: -4,
-                      child: Container(
-                        padding: const EdgeInsets.symmetric(
-                            horizontal: 4, vertical: 1),
-                        decoration: BoxDecoration(
-                          color: alert ? _red : scheme.primary,
-                          borderRadius: BorderRadius.circular(8),
-                        ),
-                        child: Text(
-                          count > 99 ? '99+' : '$count',
-                          style: TextStyle(
-                            color: alert ? Colors.white : scheme.onPrimary,
-                            fontSize: 9,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                      ),
-                    ),
-                ],
-              ),
-              const SizedBox(height: 1),
-              Text(
-                label,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 10.5,
-                  fontWeight: selected ? FontWeight.w700 : FontWeight.w500,
-                  color: fg,
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _unifiedTxnCard(Rec t) {
-    final scheme = Theme.of(context).colorScheme;
-    final ref = t['ref'] as String;
-    final checked = _selectedEntries.contains(ref);
-    final type = t['type'] as String;
-    final isSelf = type == 'self';
-    final debit = type == 'debit';
-    final color = isSelf ? scheme.primary : (debit ? _red : _green);
-    final remark = (t['remark'] as String?)?.trim();
-    final hasRemark = remark != null && remark.isNotEmpty;
-    final party = (t['party'] as String?)?.trim() ?? '';
-    final date = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
-    final dateLabel = (date.hour == 0 && date.minute == 0)
-        ? DateFormat('d MMM yyyy').format(date)
-        : DateFormat('d MMM, h:mm a').format(date);
-
-    return Card(
-      elevation: 0,
-      margin: const EdgeInsets.only(bottom: 8),
-      color: scheme.surfaceContainerLow,
-      shape: RoundedRectangleBorder(
-        borderRadius: BorderRadius.circular(16),
-        side: BorderSide(
-          color: (!hasRemark && !isSelf)
-              ? scheme.primary.withValues(alpha: 0.35)
-              : scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
-      ),
-      clipBehavior: Clip.antiAlias,
-      child: ListTile(
-        selected: checked,
-        selectedTileColor: scheme.primaryContainer,
-        onTap: _selectingEntries
-            ? () => _toggleEntry(ref)
-            : isSelf
-                ? null
-                : () => _tag(party, initial: hasRemark ? remark : null),
-        onLongPress: _selectingEntries ? null : () => _toggleEntry(ref),
-        contentPadding: const EdgeInsets.symmetric(horizontal: 14, vertical: 4),
-        leading: _selectingEntries
-            ? Checkbox(
-                value: checked,
-                semanticLabel:
-                    'Select ${isSelf ? 'self transfer' : (remark?.isNotEmpty == true ? remark : party)}, ${_amount(t['amount'])}, $dateLabel',
-                onChanged: _deletingEntries ? null : (_) => _toggleEntry(ref),
-              )
-            : CircleAvatar(
-                backgroundColor: color.withValues(alpha: 0.12),
-                child: Icon(
-                  isSelf
-                      ? Icons.swap_horiz_rounded
-                      : hasRemark
-                          ? _remarkIcon(remark)
-                          : (debit ? Icons.arrow_upward : Icons.arrow_downward),
-                  color: color,
-                  size: 20,
-                ),
-              ),
-        title: isSelf
-            ? const Text(
-                'Self Transfer',
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(fontWeight: FontWeight.w600),
-              )
-            : hasRemark
-                ? Text.rich(
-                    TextSpan(
-                      children: [
-                        TextSpan(
-                          text: _cap(remark),
-                          style: const TextStyle(
-                            fontSize: 15,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
-                        if (party.isNotEmpty)
-                          TextSpan(
-                            text: '  $party',
-                            style: TextStyle(
-                              fontSize: 11.5,
-                              fontWeight: FontWeight.w400,
-                              color: scheme.onSurfaceVariant,
-                            ),
-                          ),
-                      ],
-                    ),
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                  )
-                : Text(
-                    party.isNotEmpty ? party : 'Unknown',
-                    maxLines: 1,
-                    overflow: TextOverflow.ellipsis,
-                    style: const TextStyle(
-                      fontSize: 14.5,
-                      fontWeight: FontWeight.w600,
-                    ),
-                  ),
-        subtitle: Row(
-          children: [
-            Flexible(
-              child: Text(
-                isSelf && party.isNotEmpty ? '$party · $dateLabel' : dateLabel,
-                maxLines: 1,
-                overflow: TextOverflow.ellipsis,
-                style: TextStyle(
-                  fontSize: 12,
-                  color: scheme.onSurfaceVariant,
-                ),
-              ),
-            ),
-            if (!hasRemark && !isSelf) ...[
-              const SizedBox(width: 6),
-              Container(
-                padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 1),
-                decoration: BoxDecoration(
-                  color: scheme.primaryContainer.withValues(alpha: 0.7),
-                  borderRadius: BorderRadius.circular(6),
-                ),
-                child: Text(
-                  'Tap to tag',
-                  style: TextStyle(
-                    fontSize: 10,
-                    fontWeight: FontWeight.w600,
-                    color: scheme.onPrimaryContainer,
-                  ),
-                ),
-              ),
-            ],
-          ],
-        ),
-        trailing: Text(
-          '${isSelf ? '' : (debit ? '-' : '+')}${_amount(t['amount'])}',
-          style: TextStyle(
-            fontSize: 15,
-            fontWeight: FontWeight.w700,
-            color: color,
-          ),
-        ),
-      ),
-    );
-  }
-
-  // ---------- small widgets ----------
-
-  Widget _heroCard() {
-    final scheme = Theme.of(context).colorScheme;
-    final net = _recvTotal - _spentTotal;
-    final netText = '${net < 0 ? '-' : ''}${_money.format(net.abs())}';
-    return Container(
-      padding: const EdgeInsets.all(14),
-      decoration: BoxDecoration(
-        borderRadius: BorderRadius.circular(20),
-        gradient: LinearGradient(
-          begin: Alignment.topLeft,
-          end: Alignment.bottomRight,
-          colors: [scheme.primary, scheme.tertiary],
-        ),
-        boxShadow: [
-          BoxShadow(
-            color: scheme.primary.withValues(alpha: 0.22),
-            blurRadius: 14,
-            offset: const Offset(0, 6),
-          ),
-        ],
-      ),
-      child: Column(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: [
-          Row(
-            mainAxisAlignment: MainAxisAlignment.spaceBetween,
-            crossAxisAlignment: CrossAxisAlignment.baseline,
-            textBaseline: TextBaseline.alphabetic,
-            children: [
-              Text('Net this month',
-                  style: TextStyle(
-                      fontSize: 13,
-                      color: scheme.onPrimary.withValues(alpha: 0.85),
-                      fontWeight: FontWeight.w500)),
-              const SizedBox(width: 8),
-              Flexible(
-                child: FittedBox(
-                  fit: BoxFit.scaleDown,
-                  child: Text(netText,
-                      style: TextStyle(
-                          color: scheme.onPrimary,
-                          fontSize: 24,
-                          fontWeight: FontWeight.w800)),
-                ),
-              ),
-            ],
-          ),
-          const SizedBox(height: 10),
-          Row(
-            children: [
-              Expanded(
-                  child: _totalChip(
-                      'Spent', _spentTotal, Icons.arrow_upward_rounded)),
-              const SizedBox(width: 8),
-              Expanded(
-                  child: _totalChip(
-                      'Received', _recvTotal, Icons.arrow_downward_rounded)),
-            ],
-          ),
-          if (_bankBalances.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            if (_bankBalances.length == 1)
-              _bankBalanceMiniCard(_bankBalances.first)
-            else
-              SingleChildScrollView(
-                scrollDirection: Axis.horizontal,
-                child: Row(
-                  children: [
-                    for (var i = 0; i < _bankBalances.length; i++) ...[
-                      if (i > 0) const SizedBox(width: 8),
-                      SizedBox(
-                        width: 210,
-                        child: _bankBalanceMiniCard(_bankBalances[i]),
-                      ),
-                    ],
+        onRefresh: _load,
+        child: CustomScrollView(
+          controller: _scrollCtrl,
+          physics: const AlwaysScrollableScrollPhysics(),
+          slivers: [
+            SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 3, 12, 10),
+                sliver: SliverList.list(children: [
+                  MonthlySummaryCard(
+                      spent: _spentTotal,
+                      received: _recvTotal,
+                      hidden: _hideSummary,
+                      onToggle: () =>
+                          setState(() => _hideSummary = !_hideSummary)),
+                  const SizedBox(height: 10),
+                  _upcomingCard(),
+                  const SizedBox(height: 10),
+                  SpendingBreakdown(
+                      categories: breakdown,
+                      total: _spentTotal,
+                      categoryColors: categoryColors,
+                      selected: _categoryFilter,
+                      onReport: () => setState(() => _tab = 2),
+                      onCategory: (categories) {
+                        setState(() {
+                          final same =
+                              categories.length == _categoryFilter.length &&
+                                  categories.every(_categoryFilter.contains);
+                          _categoryFilter = same ? {} : categories;
+                          _filter = same ? 'all' : 'debit';
+                          _range = null;
+                          _rangeRows = _all;
+                        });
+                        _scrollToTransactions();
+                      }),
+                  if (_bankBalances.isNotEmpty) ...[
+                    const SizedBox(height: 10),
+                    DashboardPanel(
+                        padding: EdgeInsets.zero,
+                        child: Column(children: [
+                          for (final row in _bankBalances)
+                            ListTile(
+                                leading: Icon(Icons.account_balance_outlined,
+                                    color: scheme.primary),
+                                title: Text('Statement · ${row['bank_name']}'),
+                                subtitle: Text(
+                                    'Closing balance ${dashboardMoney(row['closing'] as num)}'),
+                                trailing: const Icon(Icons.chevron_right),
+                                onTap: () => _openBankDetail(row)),
+                        ])),
                   ],
-                ),
-              ),
-          ] else if (_all.isNotEmpty) ...[
-            const SizedBox(height: 8),
-            Text(
-              AppMessages.emptyBankHint,
-              style: TextStyle(
-                fontSize: 11.5,
-                color: scheme.onPrimary.withValues(alpha: 0.78),
-              ),
-            ),
+                  if (_reportReadyMonth() case final DateTime ready
+                      when _all.isNotEmpty)
+                    Align(
+                        alignment: AlignmentDirectional.centerStart,
+                        child: TextButton.icon(
+                            onPressed: () => _openMonthReport(ready),
+                            icon: const Icon(Icons.picture_as_pdf_outlined),
+                            label: Text(
+                                '${DateFormat.MMMM().format(ready)} PDF report'))),
+                ])),
+            SliverPadding(
+                padding: const EdgeInsets.fromLTRB(12, 0, 12, 12),
+                sliver: DecoratedSliver(
+                  decoration: BoxDecoration(
+                      color: scheme.surface,
+                      borderRadius: BorderRadius.circular(20),
+                      border: Border.all(color: scheme.outlineVariant)),
+                  sliver: SliverMainAxisGroup(slivers: [
+                    SliverToBoxAdapter(child: _transactionControls(names)),
+                    if (items.isEmpty)
+                      const SliverToBoxAdapter(
+                          child: Padding(
+                              padding: EdgeInsets.fromLTRB(14, 10, 14, 24),
+                              child: Text('No transactions match this view')))
+                    else
+                      SliverPadding(
+                          padding: const EdgeInsets.fromLTRB(8, 0, 8, 8),
+                          sliver: SliverList.builder(
+                              itemCount: items.length,
+                              itemBuilder: (context, index) {
+                                final item = items[index];
+                                if (item
+                                    case (
+                                      final DateTime date,
+                                      final double total
+                                    )) {
+                                  return Padding(
+                                      padding: const EdgeInsets.fromLTRB(
+                                          7, 10, 7, 5),
+                                      child: Row(children: [
+                                        Expanded(
+                                            child: Text(
+                                                DateFormat('EEE, d MMM yyyy')
+                                                    .format(date),
+                                                style: const TextStyle(
+                                                    fontWeight:
+                                                        FontWeight.w600))),
+                                        const SizedBox(width: 8),
+                                        ConstrainedBox(
+                                            constraints: const BoxConstraints(
+                                                maxWidth: 132),
+                                            child: Text(
+                                                '${dashboardMoney(total)} spent',
+                                                maxLines: 1,
+                                                overflow: TextOverflow.ellipsis,
+                                                textAlign: TextAlign.end,
+                                                style:
+                                                    theme.textTheme.bodySmall)),
+                                      ]));
+                                }
+                                return _transactionRow(
+                                    item as Rec, names, categoryColors);
+                              })),
+                  ]),
+                )),
           ],
-        ],
-      ),
-    );
+        ));
+  }
+
+  void _scrollToTransactions() {
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      if (!mounted) return;
+      final target = _txnsKey.currentContext;
+      if (target != null) {
+        Scrollable.ensureVisible(target,
+            duration: const Duration(milliseconds: 220));
+      } else if (_scrollCtrl.hasClients) {
+        _scrollCtrl.animateTo(
+            _scrollCtrl.position.maxScrollExtent.clamp(0.0, 380.0),
+            duration: const Duration(milliseconds: 220),
+            curve: Curves.easeOut);
+      }
+    });
+  }
+
+  Widget _upcomingCard() {
+    final scheme = Theme.of(context).colorScheme;
+    final pending = _futurePayments.where((p) => !p.paid).toList()
+      ..sort((a, b) => a.dueDate.compareTo(b.dueDate));
+    final today = DateUtils.dateOnly(DateTime.now());
+    final next = pending.where((p) => !p.dueDate.isBefore(today)).firstOrNull;
+    final overdue = pending.where((p) => p.dueDate.isBefore(today)).length;
+    final total = pending.fold(0, (sum, p) => sum + p.amountPaise);
+    final subtitle = [
+      if (next != null) 'Due ${DateFormat('d MMM').format(next.dueDate)}',
+      if (overdue > 0) '$overdue overdue',
+    ].join(' · ');
+    return DashboardPanel(
+        padding: EdgeInsets.zero,
+        child: ListTile(
+          key: _guideAnchors[HomeGuideTarget.payments],
+          onTap: _openFuturePayments,
+          leading: CircleAvatar(
+              backgroundColor: scheme.primaryContainer,
+              child: Icon(Icons.calendar_month_outlined,
+                  color: scheme.onPrimaryContainer)),
+          title: const Text('Upcoming Payments',
+              style: TextStyle(fontWeight: FontWeight.w700)),
+          subtitle: Text(subtitle.isEmpty ? 'No pending payments' : subtitle),
+          trailing: ConstrainedBox(
+              constraints: const BoxConstraints(maxWidth: 105),
+              child: Row(mainAxisSize: MainAxisSize.min, children: [
+                Flexible(
+                    child: DecoratedBox(
+                        decoration: BoxDecoration(
+                            color: scheme.primaryContainer,
+                            borderRadius: BorderRadius.circular(18)),
+                        child: Padding(
+                            padding: const EdgeInsets.symmetric(
+                                horizontal: 8, vertical: 6),
+                            child: FittedBox(
+                                fit: BoxFit.scaleDown,
+                                child: Text(FuturePayment.formatAmount(total),
+                                    style: TextStyle(
+                                        fontWeight: FontWeight.w700,
+                                        color: scheme.onPrimaryContainer)))))),
+                Icon(Icons.chevron_right, color: scheme.primary),
+              ])),
+        ));
+  }
+
+  Widget _transactionControls(Map<String, String> names) => Padding(
+        key: _txnsKey,
+        padding: const EdgeInsets.fromLTRB(12, 4, 8, 6),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Row(children: [
+            Icon(Icons.receipt_long_outlined,
+                color: Theme.of(context).colorScheme.primary),
+            const SizedBox(width: 8),
+            Expanded(
+                child: Text('Transactions',
+                    style: Theme.of(context)
+                        .textTheme
+                        .titleMedium
+                        ?.copyWith(fontWeight: FontWeight.w700))),
+            IconButton(
+                tooltip: _searchOpen ? 'Close search' : 'Search transactions',
+                onPressed: () => setState(() {
+                      _searchOpen = !_searchOpen;
+                      if (!_searchOpen) _query = '';
+                    }),
+                icon: Icon(_searchOpen ? Icons.close : Icons.search)),
+            IconButton(
+                tooltip: 'Filter transactions',
+                onPressed: _advancedFilters,
+                icon: Icon(_categoryFilter.isNotEmpty ||
+                        _accountFilter != null ||
+                        _range != null
+                    ? Icons.filter_alt
+                    : Icons.filter_alt_outlined)),
+          ]),
+          if (_searchOpen)
+            TextFormField(
+                initialValue: _query,
+                autofocus: _tab == 0,
+                onChanged: (value) => setState(() => _query = value),
+                decoration: const InputDecoration(
+                    labelText: 'Search transactions',
+                    prefixIcon: Icon(Icons.search))),
+          Wrap(spacing: 6, children: [
+            for (final (key, label, icon) in [
+              ('all', 'All', Icons.check),
+              ('debit', 'Spent', Icons.arrow_upward),
+              ('credit', 'Received', Icons.arrow_downward),
+              if (_filter == 'untagged')
+                ('untagged', 'Untagged', Icons.label_outline),
+            ])
+              ChoiceChip(
+                  label: Text(label),
+                  selected: _filter == key,
+                  avatar: Icon(icon, size: 16),
+                  showCheckmark: false,
+                  onSelected: (_) => setState(() => _filter = key)),
+          ]),
+          if (_range case final DateTimeRange range)
+            Text(
+                '${DateFormat.yMMMd().format(range.start)} – ${DateFormat.yMMMd().format(range.end)}'),
+          if (_categoryFilter.isNotEmpty || _accountFilter != null)
+            Text(
+                [
+                  if (_categoryFilter.isNotEmpty)
+                    _categoryFilter.length == 1
+                        ? categoryLabel(_categoryFilter.single)
+                        : 'Selected categories',
+                  if (_accountFilter case final String account)
+                    names[account] ?? legacyAccountLabel(account),
+                ].join(' · '),
+                style: Theme.of(context).textTheme.bodySmall),
+        ]),
+      );
+
+  Future<void> _advancedFilters() async {
+    final categories = await DB.categories();
+    if (!mounted) return;
+    final choice = await showTransactionFilters(context,
+        categories: categories,
+        accounts: _accounts,
+        selectedCategories: _categoryFilter,
+        account: _accountFilter,
+        range: _range);
+    if (choice == null || !mounted) return;
+    setState(() {
+      _categoryFilter = choice.categories;
+      _accountFilter = choice.account;
+      _range = choice.range;
+      _loading = true;
+    });
+    await _load();
+    _scrollToTransactions();
+  }
+
+  Widget _transactionRow(
+      Rec row, Map<String, String> names, Map<String, Color> categoryColors) {
+    final ref = row['ref'] as String;
+    final checked = _selectedEntries.contains(ref);
+    final scheme = Theme.of(context).colorScheme;
+    return Padding(
+        padding: const EdgeInsets.only(bottom: 4),
+        child: Dismissible(
+          key: ValueKey(ref),
+          direction: _selectingEntries
+              ? DismissDirection.none
+              : DismissDirection.horizontal,
+          background: _swipe(Icons.edit_outlined, scheme.primaryContainer,
+              scheme.onPrimaryContainer, AlignmentDirectional.centerStart),
+          secondaryBackground: _swipe(
+              Icons.delete_outline,
+              scheme.errorContainer,
+              scheme.onErrorContainer,
+              AlignmentDirectional.centerEnd),
+          confirmDismiss: (direction) async {
+            if (direction == DismissDirection.startToEnd) {
+              await _edit(row);
+            } else {
+              await _confirmDeleteEntries([ref]);
+            }
+            return false;
+          },
+          child: TransactionRow(
+              row: row,
+              accountNames: names,
+              categoryIcon: _remarkIcon,
+              categoryColors: categoryColors,
+              onTap: _selectingEntries
+                  ? () => _toggleEntry(ref)
+                  : () => _edit(row),
+              onLongPress: () => _toggleEntry(ref),
+              selected: _selectingEntries ? checked : null),
+        ));
+  }
+
+  Widget _swipe(IconData icon, Color background, Color foreground,
+          AlignmentDirectional align) =>
+      Container(
+          alignment: align,
+          padding: const EdgeInsets.symmetric(horizontal: 14),
+          decoration: BoxDecoration(
+              color: background, borderRadius: BorderRadius.circular(13)),
+          child: Icon(icon, color: foreground));
+
+  Future<void> _edit(Rec row) async {
+    if (row['type'] != 'self') {
+      await _addManual(existing: row);
+    } else if (row['finance_account_id'] != null ||
+        row['transfer_account_id'] != null) {
+      if (await showTransferEditor(context, _accounts, existing: row) &&
+          mounted) {
+        await _load();
+      }
+    } else {
+      _showSnack('This transfer was matched from a bank statement');
+    }
   }
 
   void _openBankDetail(Rec b) {
@@ -2031,199 +1961,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           ),
         )
         .then((_) => _load());
-  }
-
-  Widget _bankBalanceMiniCard(Rec b) {
-    final scheme = Theme.of(context).colorScheme;
-    final name = b['bank_name'] as String;
-    final opening = ((b['opening'] as num?) ?? 0).toDouble();
-    final closing = ((b['closing'] as num?) ?? 0).toDouble();
-    return Material(
-      color: Colors.transparent,
-      child: InkWell(
-        borderRadius: BorderRadius.circular(14),
-        onTap: () => _openBankDetail(b),
-        child: Container(
-          padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-          decoration: BoxDecoration(
-            color: Colors.white.withValues(alpha: 0.14),
-            borderRadius: BorderRadius.circular(12),
-          ),
-          child: Column(
-            crossAxisAlignment: CrossAxisAlignment.start,
-            children: [
-              Row(
-                children: [
-                  Icon(Icons.account_balance_rounded,
-                      size: 14, color: scheme.onPrimary.withValues(alpha: 0.9)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Text(
-                      name,
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: TextStyle(
-                        fontSize: 12.5,
-                        fontWeight: FontWeight.w700,
-                        color: scheme.onPrimary,
-                      ),
-                    ),
-                  ),
-                  Icon(Icons.chevron_right_rounded,
-                      size: 16, color: scheme.onPrimary.withValues(alpha: 0.8)),
-                ],
-              ),
-              const SizedBox(height: 2),
-              FittedBox(
-                fit: BoxFit.scaleDown,
-                alignment: Alignment.centerLeft,
-                child: Text(
-                  'Open ${_money.format(opening)} → Close ${_money.format(closing)}',
-                  style: TextStyle(
-                    fontSize: 11,
-                    fontWeight: FontWeight.w500,
-                    color: scheme.onPrimary.withValues(alpha: 0.88),
-                  ),
-                ),
-              ),
-            ],
-          ),
-        ),
-      ),
-    );
-  }
-
-  Widget _totalChip(String label, double v, IconData icon) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 7),
-      decoration: BoxDecoration(
-        color: Colors.white.withValues(alpha: 0.16),
-        borderRadius: BorderRadius.circular(12),
-      ),
-      child: Row(
-        children: [
-          Container(
-            padding: const EdgeInsets.all(5),
-            decoration: BoxDecoration(
-              color: Colors.white.withValues(alpha: 0.22),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, size: 12, color: scheme.onPrimary),
-          ),
-          const SizedBox(width: 7),
-          Expanded(
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Text(label,
-                    style: TextStyle(
-                        fontSize: 11,
-                        color: scheme.onPrimary.withValues(alpha: 0.8))),
-                FittedBox(
-                  fit: BoxFit.scaleDown,
-                  alignment: Alignment.centerLeft,
-                  child: Text(_money.format(v),
-                      style: TextStyle(
-                          fontSize: 14.5,
-                          fontWeight: FontWeight.w700,
-                          color: scheme.onPrimary)),
-                ),
-              ],
-            ),
-          ),
-        ],
-      ),
-    );
-  }
-
-  // Reusable EmptyState widget
-}
-
-class EmptyState extends StatelessWidget {
-  const EmptyState({
-    super.key,
-    required this.icon,
-    required this.title,
-    required this.message,
-    this.actionLabel,
-    this.onAction,
-    this.secondaryActionLabel,
-    this.onSecondaryAction,
-  });
-
-  final IconData icon;
-  final String title;
-  final String message;
-  final String? actionLabel;
-  final VoidCallback? onAction;
-  final String? secondaryActionLabel;
-  final VoidCallback? onSecondaryAction;
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 28),
-      decoration: BoxDecoration(
-        color: scheme.surfaceContainerLow,
-        borderRadius: BorderRadius.circular(20),
-        border: Border.all(
-          color: scheme.outlineVariant.withValues(alpha: 0.4),
-        ),
-      ),
-      child: Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(
-              color: scheme.primaryContainer.withValues(alpha: 0.6),
-              shape: BoxShape.circle,
-            ),
-            child: Icon(icon, size: 32, color: scheme.primary),
-          ),
-          const SizedBox(height: 12),
-          Text(
-            title,
-            style: Theme.of(context).textTheme.titleMedium?.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
-            textAlign: TextAlign.center,
-          ),
-          const SizedBox(height: 4),
-          Text(
-            message,
-            style: Theme.of(context).textTheme.bodySmall?.copyWith(
-                  color: scheme.onSurfaceVariant,
-                ),
-            textAlign: TextAlign.center,
-          ),
-          if ((actionLabel != null && onAction != null) ||
-              (secondaryActionLabel != null && onSecondaryAction != null)) ...[
-            const SizedBox(height: 16),
-            Wrap(
-              spacing: 8,
-              runSpacing: 8,
-              alignment: WrapAlignment.center,
-              children: [
-                if (actionLabel != null && onAction != null)
-                  FilledButton(
-                    onPressed: onAction,
-                    child: Text(actionLabel!),
-                  ),
-                if (secondaryActionLabel != null && onSecondaryAction != null)
-                  FilledButton.tonal(
-                    onPressed: onSecondaryAction,
-                    child: Text(secondaryActionLabel!),
-                  ),
-              ],
-            ),
-          ],
-        ],
-      ),
-    );
   }
 }
 
@@ -2338,21 +2075,21 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
                             Expanded(
                               child: _statBox(
                                 'Opening',
-                                _money.format(opening),
+                                CurrencyDisplay.format(opening),
                                 scheme.onPrimary,
                               ),
                             ),
                             Expanded(
                               child: _statBox(
                                 'Closing',
-                                _money.format(closing),
+                                CurrencyDisplay.format(closing),
                                 scheme.onPrimary,
                               ),
                             ),
                             Expanded(
                               child: _statBox(
                                 'Net',
-                                '${netChange >= 0 ? '+' : '-'}${_money.format(netChange.abs())}',
+                                '${netChange >= 0 ? '+' : '-'}${CurrencyDisplay.format(netChange.abs())}',
                                 scheme.onPrimary,
                               ),
                             ),
@@ -2363,14 +2100,14 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
                           padding: const EdgeInsets.symmetric(
                               horizontal: 12, vertical: 10),
                           decoration: BoxDecoration(
-                            color: Colors.white.withValues(alpha: 0.14),
+                            color: scheme.onPrimary.withValues(alpha: 0.14),
                             borderRadius: BorderRadius.circular(14),
                           ),
                           child: Row(
                             mainAxisAlignment: MainAxisAlignment.spaceBetween,
                             children: [
                               Text(
-                                'Spent ${_money.format(spent)}',
+                                'Spent ${CurrencyDisplay.format(spent)}',
                                 style: TextStyle(
                                   color: scheme.onPrimary,
                                   fontWeight: FontWeight.w600,
@@ -2378,7 +2115,7 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
                                 ),
                               ),
                               Text(
-                                'Received ${_money.format(received)}',
+                                'Received ${CurrencyDisplay.format(received)}',
                                 style: TextStyle(
                                   color: scheme.onPrimary,
                                   fontWeight: FontWeight.w600,
@@ -2413,13 +2150,13 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
                           index: 0,
                           label: 'Spent (${spentTxns.length})',
                           icon: Icons.arrow_upward_rounded,
-                          activeColor: _red,
+                          activeColor: FinanceColors.of(context).expense,
                         ),
                         _detailPill(
                           index: 1,
                           label: 'Received (${recvTxns.length})',
                           icon: Icons.arrow_downward_rounded,
-                          activeColor: _green,
+                          activeColor: FinanceColors.of(context).income,
                         ),
                       ],
                     ),
@@ -2543,7 +2280,9 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
     final type = t['type'] as String;
     final isSelf = type == 'self';
     final debit = type == 'debit';
-    final color = isSelf ? scheme.primary : (debit ? _red : _green);
+    final finance = FinanceColors.of(context);
+    final color =
+        isSelf ? scheme.primary : (debit ? finance.expense : finance.income);
     final remark = t['remark'] as String?;
     final date = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
     final dateLabel = (date.hour == 0 && date.minute == 0)
@@ -2591,156 +2330,12 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
             maxLines: 1, overflow: TextOverflow.ellipsis),
         trailing: Text(
           '${isSelf ? '' : (debit ? '-' : '+')}${_amount(t['amount'])}',
+          semanticsLabel:
+              '${isSelf ? 'Self transfer' : (debit ? 'Expense' : 'Income')}, ${_amount(t['amount'])}',
           style: TextStyle(
               fontSize: 15, fontWeight: FontWeight.w700, color: color),
         ),
       ),
-    );
-  }
-}
-
-class _HomeSkeleton extends StatefulWidget {
-  const _HomeSkeleton();
-
-  @override
-  State<_HomeSkeleton> createState() => _HomeSkeletonState();
-}
-
-class _HomeSkeletonState extends State<_HomeSkeleton>
-    with SingleTickerProviderStateMixin {
-  late final AnimationController _ctrl;
-  late final Animation<double> _pulse;
-
-  @override
-  void initState() {
-    super.initState();
-    _ctrl = AnimationController(
-      vsync: this,
-      duration: const Duration(milliseconds: 900),
-    )..repeat(reverse: true);
-    _pulse = CurvedAnimation(parent: _ctrl, curve: Curves.easeInOut);
-  }
-
-  @override
-  void dispose() {
-    _ctrl.dispose();
-    super.dispose();
-  }
-
-  Widget _box(Color color, double width, double height, {double radius = 8}) {
-    return Container(
-      width: width,
-      height: height,
-      decoration: BoxDecoration(
-        color: color,
-        borderRadius: BorderRadius.circular(radius),
-      ),
-    );
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    return AnimatedBuilder(
-      animation: _pulse,
-      builder: (context, _) {
-        final base = Color.lerp(
-          scheme.surfaceContainerHighest.withValues(alpha: 0.55),
-          scheme.surfaceContainerHighest.withValues(alpha: 0.9),
-          _pulse.value,
-        )!;
-        final heroTint = Color.lerp(
-          scheme.primary.withValues(alpha: 0.16),
-          scheme.primary.withValues(alpha: 0.28),
-          _pulse.value,
-        )!;
-        final heroChip = Colors.white.withValues(alpha: 0.28);
-
-        return ListView(
-          physics: const NeverScrollableScrollPhysics(),
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 96),
-          children: [
-            // Hero card skeleton matching _heroCard()
-            Container(
-              padding: const EdgeInsets.all(14),
-              decoration: BoxDecoration(
-                color: heroTint,
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  Row(
-                    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-                    children: [
-                      _box(heroChip, 104, 14, radius: 6),
-                      _box(heroChip, 92, 24, radius: 8),
-                    ],
-                  ),
-                  const SizedBox(height: 14),
-                  Row(
-                    children: [
-                      Expanded(child: _box(heroChip, double.infinity, 54, radius: 14)),
-                      const SizedBox(width: 8),
-                      Expanded(child: _box(heroChip, double.infinity, 54, radius: 14)),
-                    ],
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 20),
-            // Section toggle skeleton matching _sectionToggle()
-            Container(
-              padding: const EdgeInsets.all(4),
-              decoration: BoxDecoration(
-                color: scheme.surfaceContainerHighest.withValues(alpha: 0.45),
-                borderRadius: BorderRadius.circular(20),
-              ),
-              child: Row(
-                children: [
-                  Expanded(child: _box(base, double.infinity, 40, radius: 16)),
-                  const SizedBox(width: 6),
-                  Expanded(
-                    child: Center(child: _box(base, 96, 16, radius: 8)),
-                  ),
-                ],
-              ),
-            ),
-            const SizedBox(height: 14),
-            // Remark category list skeletons
-            for (var i = 0; i < 5; i++) ...[
-              Container(
-                margin: const EdgeInsets.only(bottom: 10),
-                padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
-                decoration: BoxDecoration(
-                  color: scheme.surfaceContainerLow,
-                  borderRadius: BorderRadius.circular(18),
-                  border: Border.all(
-                    color: scheme.outlineVariant.withValues(alpha: 0.35),
-                  ),
-                ),
-                child: Row(
-                  children: [
-                    _box(base, 40, 40, radius: 20),
-                    const SizedBox(width: 12),
-                    Expanded(
-                      child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                          _box(base, i.isEven ? 110 : 88, 14, radius: 6),
-                          const SizedBox(height: 6),
-                          _box(base, 64, 11, radius: 5),
-                        ],
-                      ),
-                    ),
-                    _box(base, 62, 16, radius: 6),
-                  ],
-                ),
-              ),
-            ],
-          ],
-        );
-      },
     );
   }
 }

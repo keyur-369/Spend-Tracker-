@@ -13,7 +13,6 @@ enum HomeGuideTarget {
   changePin,
   screenshots,
   widgetAmounts,
-  cloudSync,
   monthReport,
   replay,
 }
@@ -97,14 +96,14 @@ List<_GuideStep> _dashboardSteps(String? name) => [
       (
         title: 'Import a bank statement',
         description:
-            'Tap the PDF icon and choose your bank statement. Spend Tracker adds supported transactions and skips duplicates. Enter the PDF password if prompted.',
+            'Open Import and export, then choose a bank statement PDF. Spend Tracker adds supported transactions and skips duplicates. Enter the PDF password if prompted.',
         icon: Icons.picture_as_pdf_outlined,
         target: HomeGuideTarget.statement,
       ),
       (
         title: 'Paste a bank SMS',
         description:
-            'Copy a transaction message from your bank, then tap the clipboard icon and paste it to add the transaction.',
+            'Copy a transaction message from your bank, then choose Paste bank SMS in Import and export.',
         icon: Icons.content_paste_outlined,
         target: HomeGuideTarget.sms,
       ),
@@ -118,14 +117,14 @@ List<_GuideStep> _dashboardSteps(String? name) => [
       (
         title: 'Review your month',
         description:
-            'Use the arrows to switch months. The floating filters show All, Spent, Received, or Untagged entries when available. Tap the report icon for a monthly PDF.',
+            'Use the arrows to switch months. Filter transactions by All, Spent, or Received. More options opens Untagged, and Reports lets you review or export your spending.',
         icon: Icons.calendar_month_outlined,
         target: HomeGuideTarget.month,
       ),
       (
         title: 'Plan future payments',
         description:
-            'Open Future Payments on the current month’s dashboard to add a bill, check next month’s total, and enable due-date reminders.',
+            'Open Upcoming Payments to add a bill, see pending and overdue payments, and enable reminders.',
         icon: Icons.event_note_outlined,
         target: HomeGuideTarget.payments,
       ),
@@ -171,13 +170,6 @@ const List<_GuideStep> _settingsSteps = [
     description: 'Mask the amounts on your Android home-screen widgets.',
     icon: Icons.widgets_outlined,
     target: HomeGuideTarget.widgetAmounts,
-  ),
-  (
-    title: 'Cloud sync',
-    description:
-        'See when your account last synced, or tap to start a manual sync.',
-    icon: Icons.sync_rounded,
-    target: HomeGuideTarget.cloudSync,
   ),
   (
     title: 'Month report',

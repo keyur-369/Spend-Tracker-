@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'email_otp_service.dart';
-import 'firebase_sync.dart';
+import 'firebase_session.dart';
 import 'home_screen.dart';
 import 'messages.dart';
 
@@ -106,7 +106,7 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
       _error = null;
     });
     try {
-      final user = await CloudSync.registerWithEmail(
+      final user = await FirebaseSession.registerWithEmail(
         widget.email,
         widget.password,
       );
@@ -274,12 +274,12 @@ class _EmailOtpScreenState extends State<EmailOtpScreen> {
                           ? null
                           : () => _verifyAndCreate(_otpCtrl.text.trim()),
                       child: _busy
-                          ? const SizedBox(
+                          ? SizedBox(
                               width: 20,
                               height: 20,
                               child: CircularProgressIndicator(
                                 strokeWidth: 2.2,
-                                color: Colors.white,
+                                color: scheme.onSurfaceVariant,
                               ),
                             )
                           : const Text(

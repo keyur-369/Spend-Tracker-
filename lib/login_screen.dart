@@ -1,7 +1,8 @@
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 
-import 'firebase_sync.dart';
+import 'firebase_session.dart';
+import 'google_account_link.dart';
 import 'home_screen.dart';
 import 'messages.dart';
 import 'register_screen.dart';
@@ -41,7 +42,10 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
     try {
-      final user = await CloudSync.signInWithGoogle();
+      final user = await FirebaseSession.signInWithGoogle(
+        confirmPassword: (email) async =>
+            mounted ? confirmExistingAccountPassword(context, email) : null,
+      );
       if (user == null) {
         if (mounted) setState(() => _busy = false);
         return;
@@ -58,7 +62,8 @@ class _LoginScreenState extends State<LoginScreen> {
       if (mounted) {
         setState(() {
           _busy = false;
-          _error = 'Google sign-in failed. Check your connection and try again.';
+          _error = AppMessages.authError(
+              FirebaseAuthException(code: 'google-sign-in-failed'));
         });
       }
     }
@@ -77,7 +82,7 @@ class _LoginScreenState extends State<LoginScreen> {
       _error = null;
     });
     try {
-      await CloudSync.signInWithEmail(email, pass);
+      await FirebaseSession.signInWithEmail(email, pass);
       _goHome();
     } on FirebaseAuthException catch (e) {
       if (mounted) {

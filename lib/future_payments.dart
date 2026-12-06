@@ -3,8 +3,8 @@ import 'dart:io';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
-import 'package:intl/intl.dart';
 
+import 'app_theme.dart';
 import 'db.dart';
 
 class FuturePayment {
@@ -51,11 +51,7 @@ class FuturePayment {
         .fold(0, (total, p) => total + p.amountPaise);
   }
 
-  static String formatAmount(int paise) => NumberFormat.currency(
-        locale: 'en_IN',
-        symbol: '₹',
-        decimalDigits: paise % 100 == 0 ? 0 : 2,
-      ).format(paise / 100);
+  static String formatAmount(int paise) => CurrencyDisplay.format(paise / 100);
 }
 
 class FuturePayments {

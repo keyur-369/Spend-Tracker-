@@ -11,26 +11,10 @@ class AppMessages {
   static const emptyFilterTitle = 'Nothing here';
   static const emptySpentBody = 'No spent entries in this month yet.';
   static const emptyReceivedBody = 'No received entries in this month yet.';
-  static const emptyUntaggedBody =
-      'All caught up! Every entry has a remark.';
+  static const emptyUntaggedBody = 'All caught up! Every entry has a remark.';
   static const emptySearchTitle = 'No match found';
   static const emptySearchBody = 'No entries match this filter.';
   static const emptyBankHint = 'Import a statement to see your bank balance.';
-
-  // Sync messages
-  static const syncOffline =
-      "You're offline. Your data is saved on this phone and will sync later.";
-  static const syncFailed = "Couldn't sync right now. Will retry.";
-  static const syncSuccess = 'Synced';
-  static const syncNotYet = 'Not synced yet';
-  static const syncFailedMenu = 'Sync failed - tap to retry';
-  static String lastSyncedAgo(DateTime when) {
-    final diff = DateTime.now().difference(when);
-    if (diff.inSeconds < 60) return 'Last synced: just now';
-    if (diff.inMinutes < 60) return 'Last synced: ${diff.inMinutes} min ago';
-    if (diff.inHours < 24) return 'Last synced: ${diff.inHours} hr ago';
-    return 'Last synced: ${diff.inDays} d ago';
-  }
 
   // PDF import messages
   static const pdfParsing = 'Reading bank statement...';
@@ -71,10 +55,8 @@ class AppMessages {
   static const reportGenerating = 'Building monthly report...';
   static const reportBuildError =
       'Could not create the report right now. Please try again.';
-  static const reportSaveFailed =
-      'Could not save the report to your phone.';
-  static const reportShareFailed =
-      'Could not open the share sheet right now.';
+  static const reportSaveFailed = 'Could not save the report to your phone.';
+  static const reportShareFailed = 'Could not open the share sheet right now.';
   static const reportSaved = 'Report saved';
   static const reportReadyTitle = 'Report ready';
   static String reportReadyBody(String monthLabel) =>
@@ -119,6 +101,28 @@ class AppMessages {
           return 'No account found with this email.';
         case 'email-already-in-use':
           return 'An account already exists with this email.';
+        case 'account-exists-with-different-credential':
+          return 'Sign in with your original method, then link Google in Settings.';
+        case 'credential-already-in-use':
+          return 'This Google account is already linked to a different Spend Tracker account.';
+        case 'provider-already-linked':
+          return 'A Google account is already linked to this Spend Tracker account.';
+        case 'google-email-mismatch':
+          return 'Choose the Google account with the same email as this Spend Tracker account.';
+        case 'google-link-session-changed':
+          return 'Your signed-in account changed. Open Settings again to link Google.';
+        case 'google-app-configuration':
+          return 'Google sign-in is unavailable in this app build.';
+        case 'google-device-unavailable':
+          return 'Google sign-in is unavailable on this device.';
+        case 'google-sign-in-interrupted':
+          return 'The Google account picker was interrupted. Try again.';
+        case 'google-invalid-credential':
+          return 'Google didn’t return a valid sign-in credential. Choose your Google account again.';
+        case 'google-sign-in-failed':
+          return 'Google sign-in couldn’t complete. Try again.';
+        case 'requires-recent-login':
+          return 'Sign in again with your current method, then link Google in Settings.';
         case 'weak-password':
           return 'Choose a stronger password (6+ characters).';
         case 'invalid-email':

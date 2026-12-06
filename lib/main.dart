@@ -5,20 +5,31 @@ import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
 
 import 'app_lock_service.dart';
+import 'app_theme.dart';
+import 'db.dart';
 import 'lock_screen.dart';
 import 'splash_screen.dart';
 
-void main() {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
   FlutterError.onError = (details) {
     debugPrint('DIAG_FLUTTER_ERR: ${details.exceptionAsString()}');
     debugPrint('${details.stack}');
   };
-  runApp(const MyApp());
+  final appearance = await AppearanceController.restore();
+  await CurrencyDisplay.restore();
+  final sizes = await AppearanceController.restoreSizes();
+  runApp(MyApp(appearance: appearance, sizes: sizes));
 }
 
 class MyApp extends StatefulWidget {
-  const MyApp({super.key});
+  const MyApp(
+      {super.key,
+      this.appearance = defaultAppearance,
+      this.sizes = defaultDisplaySizes});
+
+  final AppAppearance appearance;
+  final DisplaySizes sizes;
 
   @override
   State<MyApp> createState() => _MyAppState();
@@ -27,12 +38,20 @@ class MyApp extends StatefulWidget {
 class _MyAppState extends State<MyApp> {
   static const _startupStepTimeout = Duration(seconds: 15);
   final _navigatorKey = GlobalKey<NavigatorState>();
+  late final _appearance =
+      AppearanceController(widget.appearance, widget.sizes);
   late Future<void> _startup;
 
   @override
   void initState() {
     super.initState();
     _startup = _initialize();
+  }
+
+  @override
+  void dispose() {
+    _appearance.dispose();
+    super.dispose();
   }
 
   Future<void> _initialize() async {
@@ -48,6 +67,15 @@ class _MyAppState extends State<MyApp> {
           )
           .timeout(_startupStepTimeout);
       await AppLockService.init().timeout(_startupStepTimeout);
+      // Wait for Firebase to emit the restored session before assigning a
+      // legacy SQLite cache that predates account ownership.
+      final restoredUser = await FirebaseAuth.instance
+          .authStateChanges()
+          .first
+          .timeout(_startupStepTimeout);
+      await DB
+          .activateAccount(restoredUser?.uid, restoredSession: true)
+          .timeout(_startupStepTimeout);
     } catch (error, stackTrace) {
       debugPrint('Spend Tracker startup failed: $error\n$stackTrace');
       rethrow;
@@ -56,6 +84,16 @@ class _MyAppState extends State<MyApp> {
 
   @override
   Widget build(BuildContext context) {
+    return AppearanceScope(
+      controller: _appearance,
+      child: Builder(builder: _buildApp),
+    );
+  }
+
+  Widget _buildApp(BuildContext context) {
+    final controller = AppearanceScope.maybeOf(context)!;
+    final appearance = controller.value;
+    final fontFactor = controller.sizes.font.fontFactor;
     return FutureBuilder<void>(
       future: _startup,
       builder: (context, snapshot) {
@@ -65,18 +103,20 @@ class _MyAppState extends State<MyApp> {
           navigatorKey: _navigatorKey,
           title: 'Spend Tracker',
           debugShowCheckedModeBanner: false,
-          theme: ThemeData(
-            colorSchemeSeed: Colors.teal,
-            useMaterial3: true,
-            fontFamily: 'Inter',
-            fontFamilyFallback: const ['sans-serif'],
-          ),
-          builder: ready
-              ? (context, child) => _AppLockGate(
-                    navigatorKey: _navigatorKey,
-                    child: child ?? const SizedBox.shrink(),
-                  )
-              : null,
+          theme: appearance.palette.theme(Brightness.light),
+          darkTheme: appearance.palette.theme(Brightness.dark),
+          themeMode: appearance.mode,
+          builder: (context, child) {
+            final media = MediaQuery.of(context);
+            final content = child ?? const SizedBox.shrink();
+            return MediaQuery(
+              data: media.copyWith(
+                  textScaler: AppTextScaler(media.textScaler, fontFactor)),
+              child: ready
+                  ? _AppLockGate(navigatorKey: _navigatorKey, child: content)
+                  : content,
+            );
+          },
           home: ready
               ? const SplashScreen()
               : Scaffold(

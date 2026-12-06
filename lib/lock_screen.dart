@@ -5,7 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_lock_service.dart';
-import 'firebase_sync.dart';
+import 'firebase_session.dart';
 import 'login_screen.dart';
 import 'messages.dart';
 
@@ -166,6 +166,7 @@ class _LockScreenState extends State<LockScreen>
 
   Future<void> _confirmForgotPin() async {
     final dialogCtx = _lockNavKey.currentContext ?? context;
+    final colors = Theme.of(dialogCtx).colorScheme;
     final confirmed = await showDialog<bool>(
       context: dialogCtx,
       builder: (ctx) => AlertDialog(
@@ -178,7 +179,10 @@ class _LockScreenState extends State<LockScreen>
           ),
           FilledButton(
             onPressed: () => Navigator.pop(ctx, true),
-            style: FilledButton.styleFrom(backgroundColor: Colors.red),
+            style: FilledButton.styleFrom(
+              backgroundColor: colors.error,
+              foregroundColor: colors.onError,
+            ),
             child: const Text('Sign out'),
           ),
         ],
@@ -186,7 +190,7 @@ class _LockScreenState extends State<LockScreen>
     );
     if (confirmed != true || !mounted) return;
 
-    await CloudSync.signOut();
+    await FirebaseSession.signOut();
     AppLockService.unlock();
 
     final nav = widget.navigatorKey?.currentState;

@@ -1,6 +1,6 @@
 # Spend Tracker
 
-An offline-first **Flutter** Android app for tracking monthly UPI & cash expenses in Indian Rupees (`₹`), featuring bank statement PDF import, UPI SMS parsing, per-user Firebase cloud sync, app icon quick actions, and 10 customizable Android home screen widgets (including Liquid Glass pills).
+An offline-first **Flutter** Android app for tracking monthly UPI & cash expenses in Indian Rupees (`₹`), featuring bank statement PDF import, UPI SMS parsing, per-user Supabase backup, app icon quick actions, and 10 customizable Android home screen widgets (including Liquid Glass pills).
 
 ---
 
@@ -16,9 +16,9 @@ An offline-first **Flutter** Android app for tracking monthly UPI & cash expense
 - **PDF Statement Importer** — Parses bank statement PDFs (including **password-protected** PDFs), extracts opening/closing bank balances, skips duplicate 12-digit UPI references, and merges cross-account transfers into `Self Transfer`.
 - **Paste UPI SMS** — Paste any bank UPI SMS to automatically extract amount, 12-digit UPI ref, debit/credit type, and VPA/payee.
 
-### User Accounts & Cloud Sync
+### User Accounts & Backup
 - **Firebase Authentication** — **Google Sign-In**, **Email & Password**, and **6-digit Email OTP** verification via EmailJS before account creation.
-- **Per-User Cloud Firestore Sync** — Two-way sync between local SQLite (`spend.db`) and `users/{uid}/...` in Cloud Firestore, keeping data private per user and clearing local cache on sign-out.
+- **Supabase backup** — Saved entries queue an upload from SQLite. Signing out sets aside your local entries on this device and makes them available again when you sign back in.
 
 ### Android Home Screen Widgets & Shortcuts
 - **App Icon Shortcuts** — Long-press the launcher icon for **Add spent**, **Add received**, and **Untagged**.
@@ -44,7 +44,7 @@ An offline-first **Flutter** Android app for tracking monthly UPI & cash expense
 
 - **Framework:** Flutter (Dart `>=3.0.0 <4.0.0`, Material 3)
 - **Local Storage:** SQLite (`sqflite`)
-- **Backend & Auth:** `firebase_core`, `firebase_auth`, `cloud_firestore`, `google_sign_in`
+- **Sign-in:** `firebase_core`, `firebase_auth`, `google_sign_in`
 - **Widgets & Shortcuts:** `home_widget`, `quick_actions`, native Kotlin `AppWidgetProvider`s & `QuickAddActivity`
 - **PDF & Parsing:** `syncfusion_flutter_pdf`, `file_picker`, `intl`
 
@@ -61,8 +61,8 @@ lib/
 ├── email_otp_service.dart  # 6-digit Email OTP sender (EmailJS REST API)
 ├── email_otp_screen.dart   # 6-digit OTP auto-verification screen
 ├── home_screen.dart        # Unified single-screen dashboard & dialogs
-├── db.dart                 # SQLite schema, queries & Firestore sync hooks
-├── firebase_sync.dart      # CloudSync (Auth + Firestore two-way sync)
+├── db.dart                 # SQLite schema, account data & backup queue
+├── firebase_session.dart   # Firebase sign-in and sign-out
 ├── pdf_importer.dart       # Bank statement PDF parser & balance extractor
 ├── sms_parser.dart         # UPI SMS regex parser
 └── widget_sync.dart        # Updates all 10 Android home screen widgets
@@ -90,7 +90,7 @@ android/app/src/main/
 
 ### Prerequisites
 - Flutter SDK (`>=3.0.0 <4.0.0`) & Android SDK
-- A Firebase project with **Authentication** (Google & Email/Password) and **Cloud Firestore** enabled
+- A Firebase project with **Authentication** enabled
 - `android/app/google-services.json` configured for `com.spendtracker.app`
 
 ### Setup
@@ -116,15 +116,6 @@ android/app/src/main/
 
 ---
 
-## Firestore Security Rules
+## Supabase backup
 
-```javascript
-rules_version = '2';
-service cloud.firestore {
-  match /databases/{database}/documents {
-    match /users/{userId}/{document=**} {
-      allow read, write: if request.auth != null && request.auth.uid == userId;
-    }
-  }
-}
-```
+See [the Supabase backup setup](supabase/README.md) for project settings, Firebase token authorization, and Android run options.

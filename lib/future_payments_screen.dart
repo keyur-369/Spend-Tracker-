@@ -5,25 +5,40 @@ import 'package:flutter/services.dart';
 import 'package:intl/intl.dart';
 import 'package:permission_handler/permission_handler.dart';
 
+import 'app_theme.dart';
 import 'future_payments.dart';
 
 class FuturePaymentsScreen extends StatefulWidget {
-  const FuturePaymentsScreen({super.key, required this.owner});
+  const FuturePaymentsScreen({
+    super.key,
+    required this.owner,
+    this.embedded = false,
+    this.refreshVersion = 0,
+    this.onPaymentsChanged,
+  });
 
-  final String owner;
+  final String? owner;
+  final bool embedded;
+  final int refreshVersion;
+  final ValueChanged<List<FuturePayment>>? onPaymentsChanged;
 
   @override
-  State<FuturePaymentsScreen> createState() => _FuturePaymentsScreenState();
+  State<FuturePaymentsScreen> createState() => FuturePaymentsScreenState();
 }
 
 enum _PaymentAction { edit, togglePaid, delete }
 
-class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
+class FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
   late final AppLifecycleListener _lifecycle;
   List<FuturePayment>? _payments;
   bool _loadFailed = false;
   bool _notificationsEnabled = false;
   bool _busy = false;
+
+  Future<void> addPayment() {
+    if (_busy || widget.owner == null || _loadFailed) return Future.value();
+    return _edit();
+  }
 
   @override
   void initState() {
@@ -38,17 +53,34 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
     super.dispose();
   }
 
-  Future<void> _refresh() async {
+  @override
+  void didUpdateWidget(FuturePaymentsScreen oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.owner != widget.owner) {
+      _payments = null;
+      _notificationsEnabled = false;
+      _loadFailed = false;
+    }
+    if (oldWidget.owner != widget.owner ||
+        oldWidget.refreshVersion != widget.refreshVersion) {
+      unawaited(_refresh());
+    }
+  }
+
+  Future<void> _refresh({bool notify = false}) async {
+    final owner = widget.owner;
+    if (owner == null) return;
     try {
-      final payments = await FuturePayments.list(widget.owner);
+      final payments = await FuturePayments.list(owner);
       final enabled = await FuturePayments.notificationsEnabled();
-      if (!mounted) return;
+      if (!mounted || widget.owner != owner) return;
       setState(() {
         _payments = payments;
         _notificationsEnabled = enabled;
         _loadFailed = false;
       });
-      if (enabled) await FuturePayments.schedule(widget.owner, payments);
+      if (notify) widget.onPaymentsChanged?.call(payments);
+      if (enabled) await FuturePayments.schedule(owner, payments);
     } catch (_) {
       if (mounted) setState(() => _loadFailed = true);
     }
@@ -59,7 +91,7 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
     setState(() => _busy = true);
     try {
       await change();
-      await _refresh();
+      await _refresh(notify: true);
     } catch (_) {
       if (mounted) {
         ScaffoldMessenger.of(context).showSnackBar(
@@ -73,6 +105,8 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
   }
 
   Future<void> _edit([FuturePayment? payment]) async {
+    final owner = widget.owner;
+    if (owner == null) return;
     final details = await showDialog<_PaymentDetails>(
       context: context,
       builder: (_) => _PaymentDialog(payment: payment),
@@ -80,7 +114,7 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
     if (details == null || !mounted) return;
 
     await _change(() => FuturePayments.save(
-          widget.owner,
+          owner,
           payment: payment,
           name: details.name,
           amountPaise: details.amountPaise,
@@ -100,11 +134,13 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
   }
 
   Future<void> _act(_PaymentAction action, FuturePayment payment) async {
+    final owner = widget.owner;
+    if (owner == null) return;
     switch (action) {
       case _PaymentAction.edit:
         await _edit(payment);
       case _PaymentAction.togglePaid:
-        await _change(() => FuturePayments.togglePaid(widget.owner, payment));
+        await _change(() => FuturePayments.togglePaid(owner, payment));
       case _PaymentAction.delete:
         final confirmed = await showDialog<bool>(
           context: context,
@@ -124,7 +160,7 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
           ),
         );
         if (confirmed == true && mounted) {
-          await _change(() => FuturePayments.delete(widget.owner, payment));
+          await _change(() => FuturePayments.delete(owner, payment));
         }
     }
   }
@@ -138,11 +174,20 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
     final month = FuturePayment.nextMonth(now);
 
     return Scaffold(
-      appBar: AppBar(
-        title: const Text('Future Payments'),
-        scrolledUnderElevation: 0,
+      backgroundColor: widget.embedded ? Colors.transparent : null,
+      appBar: CurvedGradientAppBar(
+        title: 'Future Payments',
+        icon: Icons.event_note_outlined,
+        automaticallyImplyLeading: !widget.embedded,
+        actions: [
+          IconButton(
+            tooltip: 'Refresh payments',
+            onPressed: _busy ? null : _refresh,
+            icon: const Icon(Icons.refresh_rounded),
+          ),
+        ],
       ),
-      floatingActionButton: payments == null || _loadFailed
+      floatingActionButton: widget.embedded || payments == null || _loadFailed
           ? null
           : FloatingActionButton.extended(
               onPressed: _busy ? null : () => _edit(),
@@ -154,66 +199,70 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
               icon: const Icon(Icons.add_rounded),
               label: const Text('Add payment'),
             ),
-      body: _loadFailed
-          ? Center(
-              child: FilledButton(
-                onPressed: _refresh,
-                child: const Text('Retry loading payments'),
-              ),
-            )
-          : payments == null
-              ? const Center(child: CircularProgressIndicator())
-              : Center(
-                  child: ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 640),
-                    child: ListView(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 100),
-                      children: [
-                        _PaymentSummary(
-                          month: month,
-                          totalPaise:
-                              FuturePayment.nextMonthTotal(payments, now),
-                        ),
-                        if (!_notificationsEnabled &&
-                            payments.any((payment) => !payment.paid)) ...[
-                          const SizedBox(height: 12),
-                          Card(
-                            margin: EdgeInsets.zero,
-                            elevation: 0,
-                            color:
-                                scheme.primaryContainer.withValues(alpha: 0.5),
-                            child: ListTile(
-                              leading: Icon(
-                                Icons.notifications_outlined,
-                                color: scheme.primary,
-                              ),
-                              title: const Text('Enable reminders'),
-                              subtitle: const Text(
-                                'Get notified 3 days before a bill is due.',
-                              ),
-                              trailing: const Icon(Icons.chevron_right_rounded),
-                              onTap: _enableNotifications,
-                            ),
-                          ),
-                        ],
-                        const SizedBox(height: 20),
-                        if (payments.isEmpty)
-                          _emptyPayments(context)
-                        else ...[
-                          Padding(
-                            padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
-                            child: Text(
-                              'Scheduled payments',
-                              style: Theme.of(context).textTheme.titleSmall,
-                            ),
-                          ),
-                          for (final payment in payments)
-                            _paymentRow(payment, today),
-                        ],
-                      ],
-                    ),
+      body: widget.owner == null
+          ? const Center(child: Text('Sign in to manage future payments'))
+          : _loadFailed
+              ? Center(
+                  child: FilledButton(
+                    onPressed: _refresh,
+                    child: const Text('Retry loading payments'),
                   ),
-                ),
+                )
+              : payments == null
+                  ? const Center(child: CircularProgressIndicator())
+                  : Center(
+                      child: ConstrainedBox(
+                        constraints: const BoxConstraints(maxWidth: 640),
+                        child: ListView(
+                          padding: EdgeInsets.fromLTRB(
+                              16, 8, 16, widget.embedded ? 24 : 100),
+                          children: [
+                            _PaymentSummary(
+                              month: month,
+                              totalPaise:
+                                  FuturePayment.nextMonthTotal(payments, now),
+                            ),
+                            if (!_notificationsEnabled &&
+                                payments.any((payment) => !payment.paid)) ...[
+                              const SizedBox(height: 12),
+                              Card(
+                                margin: EdgeInsets.zero,
+                                elevation: 0,
+                                color: scheme.primaryContainer
+                                    .withValues(alpha: 0.5),
+                                child: ListTile(
+                                  leading: Icon(
+                                    Icons.notifications_outlined,
+                                    color: scheme.primary,
+                                  ),
+                                  title: const Text('Enable reminders'),
+                                  subtitle: const Text(
+                                    'Get notified 3 days before a bill is due.',
+                                  ),
+                                  trailing:
+                                      const Icon(Icons.chevron_right_rounded),
+                                  onTap: _enableNotifications,
+                                ),
+                              ),
+                            ],
+                            const SizedBox(height: 20),
+                            if (payments.isEmpty)
+                              _emptyPayments(context)
+                            else ...[
+                              Padding(
+                                padding: const EdgeInsets.fromLTRB(4, 0, 4, 8),
+                                child: Text(
+                                  'Scheduled payments',
+                                  style: Theme.of(context).textTheme.titleSmall,
+                                ),
+                              ),
+                              for (final payment in payments)
+                                _paymentRow(payment, today),
+                            ],
+                          ],
+                        ),
+                      ),
+                    ),
     );
   }
 
@@ -226,7 +275,8 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
       color: scheme.surfaceContainerLow,
       shape: _paymentCardShape(scheme),
       child: Padding(
-        padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 24),
+        padding: EdgeInsets.symmetric(
+            horizontal: 16, vertical: cardDimension(context, 16)),
         child: Column(
           children: [
             CircleAvatar(
@@ -272,7 +322,8 @@ class _FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
       shape: _paymentCardShape(scheme),
       clipBehavior: Clip.antiAlias,
       child: ListTile(
-        contentPadding: const EdgeInsets.fromLTRB(12, 6, 4, 6),
+        contentPadding: EdgeInsets.symmetric(
+            horizontal: 10, vertical: cardDimension(context, 4)),
         leading: CircleAvatar(
           backgroundColor:
               overdue ? scheme.errorContainer : scheme.primaryContainer,
@@ -393,7 +444,7 @@ class _PaymentSummary extends StatelessWidget {
         ],
       ),
       child: Padding(
-        padding: const EdgeInsets.all(20),
+        padding: EdgeInsets.all(cardDimension(context, 14)),
         child: Row(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
@@ -410,7 +461,7 @@ class _PaymentSummary extends StatelessWidget {
                   const SizedBox(height: 6),
                   Text(
                     FuturePayment.formatAmount(totalPaise),
-                    style: theme.textTheme.headlineLarge?.copyWith(
+                    style: theme.textTheme.headlineMedium?.copyWith(
                       color: scheme.onPrimary,
                       fontWeight: FontWeight.w700,
                       fontFeatures: const [FontFeature.tabularFigures()],

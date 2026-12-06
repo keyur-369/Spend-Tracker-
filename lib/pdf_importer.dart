@@ -5,6 +5,7 @@ import 'package:syncfusion_flutter_pdf/pdf.dart';
 import 'app_lock_service.dart';
 
 import 'db.dart';
+import 'firebase_session.dart';
 import 'messages.dart';
 
 class PdfImportException implements Exception {
@@ -81,7 +82,9 @@ Future<PdfImportResult> importStatementPdf({
   required Future<String?> Function({bool wrongPassword, int wrongAttempts})
       askPassword,
   void Function(bool parsing)? onParsingStateChanged,
+  String? financeAccountId,
 }) async {
+  final owner = FirebaseSession.uid;
   AppLockService.skipNextLock = true;
   final files = await FilePicker.pickFiles(
     type: FileType.custom,
@@ -167,7 +170,11 @@ Future<PdfImportResult> importStatementPdf({
     for (final item in parsed.rows) {
       final rec = Map<String, Object?>.from(item.record)
         ..['account_key'] = meta.accountKey;
-      final status = await DB.insertFromPdf(rec, bankLabel: meta.bankName);
+      if (financeAccountId != null) {
+        rec['finance_account_id'] = financeAccountId;
+      }
+      final status = await DB.insertFromPdf(rec,
+          bankLabel: meta.bankName, expectedOwner: owner);
       switch (status) {
         case PdfTxnStatus.added:
           added++;
@@ -195,6 +202,7 @@ Future<PdfImportResult> importStatementPdf({
       final dt = DateTime.fromMillisecondsSinceEpoch(latest);
       final monthKey = DateTime(dt.year, dt.month).millisecondsSinceEpoch;
       await DB.saveBankBalance(
+        expectedOwner: owner,
         accountKey: meta.accountKey,
         month: monthKey,
         bankName: meta.bankName,

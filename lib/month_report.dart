@@ -10,12 +10,10 @@ import 'package:pdf/widgets.dart' as pw;
 import 'package:printing/printing.dart';
 
 import 'app_lock_service.dart';
+import 'app_theme.dart';
 import 'db.dart';
-import 'firebase_sync.dart';
+import 'firebase_session.dart';
 import 'messages.dart';
-
-final _inr =
-    NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
 
 String _cap(String s) {
   final t = s.trim();
@@ -46,9 +44,15 @@ class MonthlyReportData {
     required this.topExpenses,
     required this.bankBalances,
     required this.allTxns,
+    this.period,
   });
 
   final DateTime month;
+  final DateTimeRange? period;
+  String get periodLabel => period == null
+      ? DateFormat.yMMMM().format(month)
+      : "${DateFormat.yMMMd().format(period!.start)} – ${DateFormat.yMMMd().format(period!.end)}";
+
   final String userName;
   final double totalReceived;
   final double totalSpent;
@@ -83,6 +87,17 @@ class MonthlyReportData {
 
     final prevNet = (prevTotals['credit'] ?? 0) - (prevTotals['debit'] ?? 0);
 
+    return fromTransactions(
+        month: month, txns: txns, balances: balances, prevNet: prevNet);
+  }
+
+  static MonthlyReportData fromTransactions({
+    required DateTime month,
+    required List<Rec> txns,
+    required List<Rec> balances,
+    required double prevNet,
+    DateTimeRange? period,
+  }) {
     var received = 0.0;
     var spent = 0.0;
     final remarkMap = <String, ({int count, double total})>{};
@@ -106,23 +121,22 @@ class MonthlyReportData {
       } else if (type == 'debit') {
         spent += amt;
         debitTxns.add(t);
-        final key = (remark != null && remark.isNotEmpty)
-            ? _cap(remark)
-            : 'Untagged';
+        final key =
+            (remark != null && remark.isNotEmpty) ? _cap(remark) : 'Untagged';
         final prev = remarkMap[key] ?? (count: 0, total: 0.0);
         remarkMap[key] = (count: prev.count + 1, total: prev.total + amt);
       }
     }
 
     final spendRows = remarkMap.entries
-        .map((e) => RemarkRow(
-            name: e.key, count: e.value.count, total: e.value.total))
+        .map((e) =>
+            RemarkRow(name: e.key, count: e.value.count, total: e.value.total))
         .toList()
       ..sort((a, b) => b.total.compareTo(a.total));
 
     final recvRows = recvMap.entries
-        .map((e) => RemarkRow(
-            name: e.key, count: e.value.count, total: e.value.total))
+        .map((e) =>
+            RemarkRow(name: e.key, count: e.value.count, total: e.value.total))
         .toList()
       ..sort((a, b) => b.total.compareTo(a.total));
 
@@ -132,7 +146,7 @@ class MonthlyReportData {
     );
     final top5 = debitTxns.take(5).toList();
 
-    final user = CloudSync.currentUser;
+    final user = FirebaseSession.currentUser;
     final userName = (user?.displayName?.trim().isNotEmpty ?? false)
         ? user!.displayName!.trim()
         : (user?.email ?? user?.phoneNumber ?? 'Spend Tracker User');
@@ -148,6 +162,7 @@ class MonthlyReportData {
       topExpenses: top5,
       bankBalances: balances,
       allTxns: txns,
+      period: period,
     );
   }
 }
@@ -156,6 +171,7 @@ Future<Uint8List> buildMonthlyReportPdf(
   MonthlyReportData data, {
   bool includeCarryOver = false,
   bool includeAllTransactions = false,
+  AppPalette palette = AppPalette.classic,
 }) async {
   final regularData =
       await rootBundle.load('assets/fonts/NotoSans-Regular.ttf');
@@ -163,11 +179,13 @@ Future<Uint8List> buildMonthlyReportPdf(
   final regularFont = pw.Font.ttf(regularData);
   final boldFont = pw.Font.ttf(boldData);
 
-  final teal = PdfColor.fromHex('#0F766E');
-  final tealLight = PdfColor.fromHex('#E6F4F1');
-  final green = PdfColor.fromHex('#16A34A');
+  final report = palette.reportScheme;
+  final finance = FinanceColors.forBrightness(Brightness.light);
+  final accent = PdfColor.fromInt(report.primary.toARGB32());
+  final accentLight = PdfColor.fromInt(report.primaryContainer.toARGB32());
+  final green = PdfColor.fromInt(finance.income.toARGB32());
   final greenLight = PdfColor.fromHex('#DCFCE7');
-  final red = PdfColor.fromHex('#DC2626');
+  final red = PdfColor.fromInt(finance.expense.toARGB32());
   final redLight = PdfColor.fromHex('#FEE2E2');
   final muted = PdfColor.fromHex('#64748B');
   final border = PdfColor.fromHex('#CBD5E1');
@@ -177,21 +195,24 @@ Future<Uint8List> buildMonthlyReportPdf(
     theme: pw.ThemeData.withFont(base: regularFont, bold: boldFont),
   );
 
-  final monthTitle = DateFormat('MMMM yyyy').format(data.month);
+  final monthTitle = data.periodLabel;
+  final reportTitle =
+      data.period == null ? 'Monthly Report' : 'Spending Report';
   final generatedOn = DateFormat('d MMM yyyy').format(DateTime.now());
   final net = data.net;
   final saved = net >= 0;
-  final netAbsStr = _inr.format(net.abs());
+  final netAbsStr = CurrencyDisplay.format(net.abs());
   final rate = data.savingsRate;
   final rateStr = rate != null ? '${rate.toStringAsFixed(1)}%' : '-';
 
   final sentence = saved
-      ? 'You received ${_inr.format(data.totalReceived)} and spent ${_inr.format(data.totalSpent)}, so $netAbsStr is left.'
-      : 'You spent $netAbsStr more than you received this month.';
+      ? 'You received ${CurrencyDisplay.format(data.totalReceived)} and spent ${CurrencyDisplay.format(data.totalSpent)}, so $netAbsStr is left.'
+      : 'You spent $netAbsStr more than you received in this period.';
 
   doc.addPage(
     pw.MultiPage(
       pageFormat: PdfPageFormat.a4,
+      maxPages: includeAllTransactions ? 24 + data.allTxns.length ~/ 12 : 24,
       margin: const pw.EdgeInsets.fromLTRB(32, 32, 32, 36),
       footer: (ctx) => pw.Container(
         margin: const pw.EdgeInsets.only(top: 8),
@@ -214,7 +235,7 @@ Future<Uint8List> buildMonthlyReportPdf(
         pw.Container(
           padding: const pw.EdgeInsets.all(16),
           decoration: pw.BoxDecoration(
-            color: teal,
+            color: accent,
             borderRadius: pw.BorderRadius.circular(10),
           ),
           child: pw.Row(
@@ -230,7 +251,7 @@ Future<Uint8List> buildMonthlyReportPdf(
                           fontWeight: pw.FontWeight.bold,
                           color: PdfColors.white)),
                   pw.SizedBox(height: 3),
-                  pw.Text('Monthly Report - $monthTitle',
+                  pw.Text('$reportTitle - $monthTitle',
                       style: const pw.TextStyle(
                           fontSize: 12, color: PdfColors.white)),
                 ],
@@ -260,7 +281,7 @@ Future<Uint8List> buildMonthlyReportPdf(
             pw.Expanded(
               child: _summaryBox(
                 label: 'Received',
-                value: _inr.format(data.totalReceived),
+                value: CurrencyDisplay.format(data.totalReceived),
                 fg: green,
                 bg: greenLight,
               ),
@@ -269,7 +290,7 @@ Future<Uint8List> buildMonthlyReportPdf(
             pw.Expanded(
               child: _summaryBox(
                 label: 'Spent',
-                value: _inr.format(data.totalSpent),
+                value: CurrencyDisplay.format(data.totalSpent),
                 fg: red,
                 bg: redLight,
               ),
@@ -293,25 +314,24 @@ Future<Uint8List> buildMonthlyReportPdf(
         if (includeCarryOver) ...[
           pw.SizedBox(height: 8),
           pw.Container(
-            padding:
-                const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
+            padding: const pw.EdgeInsets.symmetric(horizontal: 12, vertical: 8),
             decoration: pw.BoxDecoration(
-              color: tealLight,
+              color: accentLight,
               borderRadius: pw.BorderRadius.circular(8),
             ),
             child: pw.Row(
               mainAxisAlignment: pw.MainAxisAlignment.spaceBetween,
               children: [
                 pw.Text(
-                  'Carried from previous month: ${_inr.format(data.prevNet)}',
+                  'Carried from previous period: ${CurrencyDisplay.format(data.prevNet)}',
                   style: const pw.TextStyle(fontSize: 10),
                 ),
                 pw.Text(
-                  'Closing balance: ${_inr.format(data.closingBalance(includeCarryOver: true))}',
+                  'Combined net cash flow: ${CurrencyDisplay.format(data.closingBalance(includeCarryOver: true))}',
                   style: pw.TextStyle(
                       fontSize: 10.5,
                       fontWeight: pw.FontWeight.bold,
-                      color: teal),
+                      color: accent),
                 ),
               ],
             ),
@@ -320,41 +340,41 @@ Future<Uint8List> buildMonthlyReportPdf(
 
         if (data.spendByRemark.isNotEmpty) ...[
           pw.SizedBox(height: 18),
-          _sectionTitle('Top Spending Categories', teal),
+          _sectionTitle('Top Spending Categories', accent),
           pw.SizedBox(height: 8),
-          _remarkBars(data.spendByRemark.take(6).toList(), teal, surface),
+          _remarkBars(data.spendByRemark.take(6).toList(), accent, surface),
           pw.SizedBox(height: 18),
-          _sectionTitle('Spending by Remark', teal),
+          _sectionTitle('Spending by Remark', accent),
           pw.SizedBox(height: 8),
-          _spendingTable(data, border, tealLight, surface),
+          _spendingTable(data, border, accentLight, surface),
         ],
 
         if (data.receivedBySource.isNotEmpty) ...[
           pw.SizedBox(height: 18),
-          _sectionTitle('Received by Source', teal),
+          _sectionTitle('Received by Source', accent),
           pw.SizedBox(height: 8),
-          _receivedTable(data.receivedBySource, border, tealLight, surface),
+          _receivedTable(data.receivedBySource, border, accentLight, surface),
         ],
 
         if (data.topExpenses.isNotEmpty) ...[
           pw.SizedBox(height: 18),
-          _sectionTitle('Top 5 Biggest Expenses', teal),
+          _sectionTitle('Top 5 Biggest Expenses', accent),
           pw.SizedBox(height: 8),
-          _topExpensesTable(data.topExpenses, border, tealLight, red),
+          _topExpensesTable(data.topExpenses, border, accentLight, red),
         ],
 
         if (data.bankBalances.isNotEmpty) ...[
           pw.SizedBox(height: 18),
-          _sectionTitle('Bank Balances', teal),
+          _sectionTitle('Bank Balances', accent),
           pw.SizedBox(height: 8),
-          _bankBalancesTable(data.bankBalances, border, tealLight),
+          _bankBalancesTable(data.bankBalances, border, accentLight),
         ],
 
         if (includeAllTransactions && data.allTxns.isNotEmpty) ...[
           pw.NewPage(),
-          _sectionTitle('All Transactions ($monthTitle)', teal),
+          _sectionTitle('All Transactions ($monthTitle)', accent),
           pw.SizedBox(height: 8),
-          _allTxnsTable(data.allTxns, border, tealLight, green, red),
+          _allTxnsTable(data.allTxns, border, accentLight, green, red),
         ],
       ],
     ),
@@ -393,15 +413,15 @@ pw.Widget _summaryBox({
   );
 }
 
-pw.Widget _sectionTitle(String title, PdfColor teal) => pw.Text(
+pw.Widget _sectionTitle(String title, PdfColor accent) => pw.Text(
       title,
       style: pw.TextStyle(
-          fontSize: 13, fontWeight: pw.FontWeight.bold, color: teal),
+          fontSize: 13, fontWeight: pw.FontWeight.bold, color: accent),
     );
 
 pw.Widget _remarkBars(
   List<RemarkRow> rows,
-  PdfColor teal,
+  PdfColor accent,
   PdfColor trackColor,
 ) {
   final maxVal = rows.first.total > 0 ? rows.first.total : 1.0;
@@ -421,8 +441,7 @@ pw.Widget _remarkBars(
                 child: pw.LayoutBuilder(
                   builder: (_, constraints) {
                     final fullW = constraints?.maxWidth ?? 200;
-                    final barW =
-                        ((r.total / maxVal) * fullW).clamp(4.0, fullW);
+                    final barW = ((r.total / maxVal) * fullW).clamp(4.0, fullW);
                     return pw.Stack(
                       children: [
                         pw.Container(
@@ -437,7 +456,7 @@ pw.Widget _remarkBars(
                           width: barW,
                           height: 10,
                           decoration: pw.BoxDecoration(
-                            color: teal,
+                            color: accent,
                             borderRadius: pw.BorderRadius.circular(4),
                           ),
                         ),
@@ -449,7 +468,7 @@ pw.Widget _remarkBars(
               pw.SizedBox(width: 8),
               pw.SizedBox(
                 width: 65,
-                child: pw.Text(_inr.format(r.total),
+                child: pw.Text(CurrencyDisplay.format(r.total),
                     textAlign: pw.TextAlign.right,
                     style: pw.TextStyle(
                         fontSize: 9.5, fontWeight: pw.FontWeight.bold)),
@@ -467,8 +486,7 @@ pw.Widget _spendingTable(
   PdfColor headerBg,
   PdfColor altBg,
 ) {
-  final totalCount =
-      data.spendByRemark.fold<int>(0, (sum, r) => sum + r.count);
+  final totalCount = data.spendByRemark.fold<int>(0, (sum, r) => sum + r.count);
   return pw.TableHelper.fromTextArray(
     border: pw.TableBorder.all(color: border, width: 0.5),
     headerDecoration: pw.BoxDecoration(color: headerBg),
@@ -486,7 +504,7 @@ pw.Widget _spendingTable(
         [
           r.name,
           '${r.count}',
-          _inr.format(r.total),
+          CurrencyDisplay.format(r.total),
           data.totalSpent > 0
               ? '${((r.total / data.totalSpent) * 100).toStringAsFixed(1)}%'
               : '-',
@@ -494,7 +512,7 @@ pw.Widget _spendingTable(
       [
         'Total',
         '$totalCount',
-        _inr.format(data.totalSpent),
+        CurrencyDisplay.format(data.totalSpent),
         data.totalSpent > 0 ? '100%' : '-',
       ],
     ],
@@ -519,7 +537,8 @@ pw.Widget _receivedTable(
     },
     headers: ['Source', 'Count', 'Total'],
     data: [
-      for (final r in rows) [r.name, '${r.count}', _inr.format(r.total)],
+      for (final r in rows)
+        [r.name, '${r.count}', CurrencyDisplay.format(r.total)],
     ],
   );
 }
@@ -549,7 +568,7 @@ pw.Widget _topExpensesTable(
           ((t['remark'] as String?)?.trim().isNotEmpty ?? false)
               ? _cap(t['remark'] as String)
               : (t['party'] as String),
-          _inr.format(t['amount']),
+          CurrencyDisplay.format(t['amount'] as num? ?? 0),
         ],
     ],
   );
@@ -575,8 +594,8 @@ pw.Widget _bankBalancesTable(
       for (final b in balances)
         [
           b['bank_name'] as String,
-          _inr.format(b['opening']),
-          _inr.format(b['closing']),
+          CurrencyDisplay.format(b['opening'] as num? ?? 0),
+          CurrencyDisplay.format(b['closing'] as num? ?? 0),
         ],
     ],
   );
@@ -610,16 +629,17 @@ pw.Widget _allTxnsTable(
               ? _cap(t['remark'] as String)
               : '-',
           t['party'] as String,
-          '${t['type'] == 'debit' ? '-' : (t['type'] == 'credit' ? '+' : '')}${_inr.format(t['amount'])}',
+          '${t['type'] == 'debit' ? '-' : (t['type'] == 'credit' ? '+' : '')}${CurrencyDisplay.format(t['amount'] as num? ?? 0)}',
         ],
     ],
   );
 }
 
 class MonthReportScreen extends StatefulWidget {
-  const MonthReportScreen({super.key, required this.month});
+  const MonthReportScreen({super.key, required this.month, this.data});
 
   final DateTime month;
+  final MonthlyReportData? data;
 
   @override
   State<MonthReportScreen> createState() => _MonthReportScreenState();
@@ -632,36 +652,52 @@ class _MonthReportScreenState extends State<MonthReportScreen> {
   String? _error;
   MonthlyReportData? _data;
   Uint8List? _pdfBytes;
+  AppPalette? _palette;
+  int _buildRevision = 0;
 
-  String get _fileName =>
-      'SpendTracker_Report_${DateFormat('yyyy-MM').format(widget.month)}.pdf';
+  String get _fileName {
+    final period = widget.data?.period;
+    if (period != null) {
+      final format = DateFormat('yyyy-MM-dd');
+      return 'SpendTracker_Report_${format.format(period.start)}_${format.format(period.end)}.pdf';
+    }
+    return 'SpendTracker_Report_${DateFormat('yyyy-MM').format(widget.month)}.pdf';
+  }
 
   @override
-  void initState() {
-    super.initState();
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    final palette =
+        AppearanceScope.maybeOf(context)?.value.palette ?? AppPalette.classic;
+    if (palette == _palette) return;
+    _palette = palette;
     _loadAndBuild();
   }
 
   Future<void> _loadAndBuild() async {
+    final revision = ++_buildRevision;
+    final palette = _palette!;
     setState(() {
       _loading = true;
       _error = null;
     });
     try {
-      final data = _data ?? await MonthlyReportData.load(widget.month);
+      final data =
+          _data ?? widget.data ?? await MonthlyReportData.load(widget.month);
       final bytes = await buildMonthlyReportPdf(
         data,
         includeCarryOver: _includeCarryOver,
         includeAllTransactions: _includeAllTxns,
+        palette: palette,
       );
-      if (!mounted) return;
+      if (!mounted || revision != _buildRevision) return;
       setState(() {
         _data = data;
         _pdfBytes = bytes;
         _loading = false;
       });
     } catch (_) {
-      if (!mounted) return;
+      if (!mounted || revision != _buildRevision) return;
       setState(() {
         _loading = false;
         _error = AppMessages.reportBuildError;
@@ -708,8 +744,8 @@ class _MonthReportScreenState extends State<MonthReportScreen> {
         ..showSnackBar(
           SnackBar(
             behavior: SnackBarBehavior.floating,
-            shape: RoundedRectangleBorder(
-                borderRadius: BorderRadius.circular(12)),
+            shape:
+                RoundedRectangleBorder(borderRadius: BorderRadius.circular(12)),
             content: Text('${AppMessages.reportSaved}: $_fileName'),
             action: SnackBarAction(
               label: 'Open',
@@ -756,7 +792,8 @@ class _MonthReportScreenState extends State<MonthReportScreen> {
   @override
   Widget build(BuildContext context) {
     final scheme = Theme.of(context).colorScheme;
-    final monthLabel = DateFormat('MMMM yyyy').format(widget.month);
+    final monthLabel =
+        widget.data?.periodLabel ?? DateFormat.yMMMM().format(widget.month);
     return Scaffold(
       appBar: AppBar(
         title: Text('Report · $monthLabel'),
@@ -827,6 +864,10 @@ class _MonthReportScreenState extends State<MonthReportScreen> {
                       )
                     : PdfPreview(
                         build: (_) async => _pdfBytes!,
+                        scrollViewDecoration: _palette == AppPalette.classic &&
+                                scheme.brightness == Brightness.light
+                            ? null
+                            : BoxDecoration(color: scheme.surfaceContainer),
                         useActions: false,
                         canChangeOrientation: false,
                         canChangePageFormat: false,

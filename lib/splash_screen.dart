@@ -4,7 +4,6 @@ import 'package:firebase_auth/firebase_auth.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
-import 'db.dart';
 import 'app_lock_service.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
@@ -31,8 +30,6 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   void initState() {
     super.initState();
-
-    unawaited(DB.db);
 
     _controller = AnimationController(
       vsync: this,
@@ -113,13 +110,13 @@ class _SplashScreenState extends State<SplashScreen>
     super.dispose();
   }
 
-  Widget _decorCircle(double size, double alpha) {
+  Widget _decorCircle(double size, Color color, double alpha) {
     return Container(
       width: size,
       height: size,
       decoration: BoxDecoration(
         shape: BoxShape.circle,
-        color: Colors.white.withValues(alpha: alpha),
+        color: color.withValues(alpha: alpha),
       ),
     );
   }
@@ -130,7 +127,10 @@ class _SplashScreenState extends State<SplashScreen>
     final text = Theme.of(context).textTheme;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: SystemUiOverlayStyle.light,
+      value: ThemeData.estimateBrightnessForColor(scheme.primary) ==
+              Brightness.dark
+          ? SystemUiOverlayStyle.light
+          : SystemUiOverlayStyle.dark,
       child: Scaffold(
         backgroundColor: scheme.primary,
         body: Container(
@@ -155,12 +155,12 @@ class _SplashScreenState extends State<SplashScreen>
               Positioned(
                 top: -70,
                 right: -50,
-                child: _decorCircle(220, 0.07),
+                child: _decorCircle(220, scheme.onPrimary, 0.07),
               ),
               Positioned(
                 bottom: -90,
                 left: -60,
-                child: _decorCircle(260, 0.06),
+                child: _decorCircle(260, scheme.onPrimary, 0.06),
               ),
               Center(
                 child: Column(
@@ -182,7 +182,7 @@ class _SplashScreenState extends State<SplashScreen>
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   border: Border.all(
-                                    color: Colors.white,
+                                    color: scheme.onPrimary,
                                     width: 2.5,
                                   ),
                                 ),
@@ -244,7 +244,7 @@ class _SplashScreenState extends State<SplashScreen>
                                 vertical: 6,
                               ),
                               decoration: BoxDecoration(
-                                color: Colors.white.withValues(alpha: 0.16),
+                                color: scheme.onPrimary.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(

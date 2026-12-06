@@ -125,14 +125,13 @@ void main() {
 
     await tester.tap(find.text('Open guided Settings'));
     await tester.pumpAndSettle();
-    expect(find.text('1 of 8'), findsOneWidget);
+    expect(find.text('1 of 7'), findsOneWidget);
     expect(find.text('Skip tour'), findsOneWidget);
     for (final title in [
       'Auto-lock after',
       'Change PIN',
       'Allow screenshots',
       'Hide amounts on widgets',
-      'Cloud sync',
       'Month report',
       'Replay the tour',
     ]) {
@@ -142,7 +141,7 @@ void main() {
       await tester.pumpAndSettle();
       expect(find.text(title), findsWidgets);
     }
-    expect(find.text('8 of 8'), findsOneWidget);
+    expect(find.text('7 of 7'), findsOneWidget);
     await tester.ensureVisible(find.text('Done'));
     await tester.tap(find.text('Done'));
     await tester.pumpAndSettle();
