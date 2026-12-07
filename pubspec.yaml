@@ -1,5 +1,5 @@
 name: spend_tracker
-description: Auto spending tracker from UPI bank SMS with remarks.
+description: Spending tracker with manual entries, pasted bank SMS, and statement imports.
 publish_to: "none"
 version: 1.0.0+1
 
@@ -9,7 +9,6 @@ environment:
 dependencies:
   flutter:
     sdk: flutter
-  another_telephony: ^0.4.1
   sqflite: ^2.3.0
   path: ^1.9.0
   permission_handler: ^11.3.0

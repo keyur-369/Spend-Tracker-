@@ -5,6 +5,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 
 import 'app_lock_service.dart';
+import 'app_theme.dart';
 import 'home_screen.dart';
 import 'login_screen.dart';
 
@@ -123,31 +124,39 @@ class _SplashScreenState extends State<SplashScreen>
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
-    final text = Theme.of(context).textTheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final text = theme.textTheme;
+    final design = theme.extension<PaletteDesign>();
+    final foreground = design?.onHeader ?? scheme.onPrimary;
 
     return AnnotatedRegion<SystemUiOverlayStyle>(
-      value: ThemeData.estimateBrightnessForColor(scheme.primary) ==
-              Brightness.dark
-          ? SystemUiOverlayStyle.light
-          : SystemUiOverlayStyle.dark,
+      value: design?.systemBars.copyWith(
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+          ) ??
+          (ThemeData.estimateBrightnessForColor(scheme.primary) ==
+                  Brightness.dark
+              ? SystemUiOverlayStyle.light
+              : SystemUiOverlayStyle.dark),
       child: Scaffold(
         backgroundColor: scheme.primary,
         body: Container(
           width: double.infinity,
           height: double.infinity,
           decoration: BoxDecoration(
-            gradient: LinearGradient(
-              begin: Alignment.topLeft,
-              end: Alignment.bottomRight,
-              colors: [
-                scheme.primary,
-                Color.alphaBlend(
-                  scheme.tertiary.withValues(alpha: 0.55),
-                  scheme.primary,
+            gradient: design?.header ??
+                LinearGradient(
+                  begin: Alignment.topLeft,
+                  end: Alignment.bottomRight,
+                  colors: [
+                    scheme.primary,
+                    Color.alphaBlend(
+                      scheme.tertiary.withValues(alpha: 0.55),
+                      scheme.primary,
+                    ),
+                  ],
                 ),
-              ],
-            ),
           ),
           child: Stack(
             children: [
@@ -155,12 +164,12 @@ class _SplashScreenState extends State<SplashScreen>
               Positioned(
                 top: -70,
                 right: -50,
-                child: _decorCircle(220, scheme.onPrimary, 0.07),
+                child: _decorCircle(220, foreground, 0.07),
               ),
               Positioned(
                 bottom: -90,
                 left: -60,
-                child: _decorCircle(260, scheme.onPrimary, 0.06),
+                child: _decorCircle(260, foreground, 0.06),
               ),
               Center(
                 child: Column(
@@ -182,7 +191,7 @@ class _SplashScreenState extends State<SplashScreen>
                                 decoration: BoxDecoration(
                                   shape: BoxShape.circle,
                                   border: Border.all(
-                                    color: scheme.onPrimary,
+                                    color: foreground,
                                     width: 2.5,
                                   ),
                                 ),
@@ -234,7 +243,7 @@ class _SplashScreenState extends State<SplashScreen>
                               style: text.headlineMedium?.copyWith(
                                 fontWeight: FontWeight.w800,
                                 letterSpacing: -0.5,
-                                color: scheme.onPrimary,
+                                color: foreground,
                               ),
                             ),
                             const SizedBox(height: 10),
@@ -244,13 +253,13 @@ class _SplashScreenState extends State<SplashScreen>
                                 vertical: 6,
                               ),
                               decoration: BoxDecoration(
-                                color: scheme.onPrimary.withValues(alpha: 0.16),
+                                color: foreground.withValues(alpha: 0.16),
                                 borderRadius: BorderRadius.circular(20),
                               ),
                               child: Text(
                                 'Auto UPI & expense log',
                                 style: text.bodySmall?.copyWith(
-                                  color: scheme.onPrimary,
+                                  color: foreground,
                                   fontWeight: FontWeight.w600,
                                   letterSpacing: 0.3,
                                 ),
@@ -276,7 +285,7 @@ class _SplashScreenState extends State<SplashScreen>
                       height: 22,
                       child: CircularProgressIndicator(
                         strokeWidth: 2.2,
-                        color: scheme.onPrimary.withValues(alpha: 0.8),
+                        color: foreground.withValues(alpha: 0.8),
                       ),
                     ),
                   ),

@@ -17,6 +17,18 @@ class SpendWidgetProvider : HomeWidgetProvider() {
     ) {
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.spend_widget).apply {
+                val theme = WidgetAppearance(widgetData)
+                theme.background(this, R.id.widget_root)
+                theme.label(this, R.id.widget_title, 0xCCFFFFFF.toInt())
+                theme.label(this, R.id.widget_spent_label, 0xB3FFFFFF.toInt())
+                theme.spent(this, R.id.tv_spent, -1)
+                theme.received(this, R.id.tv_received, -1)
+                for (id in intArrayOf(
+                    R.id.tv_month, R.id.tv_top, R.id.btn_add_spent,
+                    R.id.btn_add_received, R.id.btn_untagged
+                )) {
+                    theme.label(this, id, -1)
+                }
                 val monthLabel =
                     widgetData.getString("month_label", "This month") ?: "This month"
                 val spent = widgetData.getString("spent", "₹0") ?: "₹0"

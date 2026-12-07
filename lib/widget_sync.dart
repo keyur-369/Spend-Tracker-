@@ -1,13 +1,16 @@
+import 'dart:convert';
+
+import 'package:flutter/material.dart';
 import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'app_theme.dart';
 import 'db.dart';
 import 'messages.dart';
 
 const _widgetProvider = 'com.example.spend_tracker.SpendWidgetProvider';
-const _miniWidgetProvider =
-    'com.example.spend_tracker.SpendMiniWidgetProvider';
+const _miniWidgetProvider = 'com.example.spend_tracker.SpendMiniWidgetProvider';
 const _displayWidgetProvider =
     'com.example.spend_tracker.SpendDisplayWidgetProvider';
 const _resizableWidgetProvider =
@@ -27,6 +30,40 @@ const _liquidReceivedWidgetProvider =
 
 final _widgetMoney =
     NumberFormat.currency(locale: 'en_IN', symbol: '₹', decimalDigits: 0);
+
+/// Publishes appearance separately from account data and widget totals.
+Future<void> updateHomeWidgetAppearance(AppAppearance appearance) async {
+  Map<String, int> colors(Brightness brightness) {
+    final theme = appearance.palette.theme(brightness);
+    final scheme = theme.colorScheme;
+    final finance = theme.extension<FinanceColors>()!;
+    return {
+      'surface': scheme.surfaceContainerLow.toARGB32(),
+      'text': scheme.onSurface.toARGB32(),
+      'expense': finance.expense.toARGB32(),
+      'income': finance.income.toARGB32(),
+      'control': scheme.surfaceContainerHighest.toARGB32(),
+      'primary': scheme.primary.toARGB32(),
+      'onPrimary': scheme.onPrimary.toARGB32(),
+    };
+  }
+
+  try {
+    final saved = await HomeWidget.saveWidgetData<String>(
+      'app_widget_appearance',
+      appearance.palette.source == null
+          ? null
+          : jsonEncode({
+              'mode': appearance.mode.name,
+              'light': colors(Brightness.light),
+              'dark': colors(Brightness.dark),
+            }),
+    );
+    if (saved == true) await _refreshAllWidgetProviders();
+  } catch (_) {
+    // The widget plugin is unavailable off Android and in widget tests.
+  }
+}
 
 String _capRemark(String s) {
   if (s.isEmpty || s.contains('@')) return s;
@@ -106,9 +143,11 @@ Future<void> _refreshAllWidgetProviders() => Future.wait([
       HomeWidget.updateWidget(qualifiedAndroidName: _displayWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _resizableWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _spendOnlyWidgetProvider),
-      HomeWidget.updateWidget(qualifiedAndroidName: _receivedOnlyWidgetProvider),
+      HomeWidget.updateWidget(
+          qualifiedAndroidName: _receivedOnlyWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _liquidPillWidgetProvider),
-      HomeWidget.updateWidget(qualifiedAndroidName: _liquidCustomWidgetProvider),
+      HomeWidget.updateWidget(
+          qualifiedAndroidName: _liquidCustomWidgetProvider),
       HomeWidget.updateWidget(qualifiedAndroidName: _liquidSpentWidgetProvider),
       HomeWidget.updateWidget(
           qualifiedAndroidName: _liquidReceivedWidgetProvider),

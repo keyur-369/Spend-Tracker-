@@ -85,14 +85,14 @@ void main() {
     for (final title in [
       'Review your month',
       'Plan future payments',
-      'Manage your account',
+      'Check who’s signed in',
     ]) {
       await tester.tap(find.text('Next'));
       await tester.pumpAndSettle();
       expect(find.text(title), findsOneWidget);
     }
 
-    await tester.tap(find.text('Open Account'));
+    await tester.tap(find.text('Open Settings'));
     await tester.pumpAndSettle();
     expect(outcome, HomeGuideOutcome.completed);
     expect(find.text('Skip tour'), findsNothing);

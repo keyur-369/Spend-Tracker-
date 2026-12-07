@@ -74,6 +74,26 @@ void main() {
     expect(scaler.scale(20), closeTo(28, .001));
   });
 
+  test('Stored theme IDs survive upgrades and invalid palettes use Classic',
+      () async {
+    for (final palette in AppPalette.values) {
+      SharedPreferences.setMockInitialValues({
+        'appearance_mode': 'dark',
+        'appearance_palette': palette.id,
+      });
+      expect(await AppearanceController.restore(),
+          (mode: ThemeMode.dark, palette: palette));
+    }
+    for (final oldValue in ['missingTheme', 40]) {
+      SharedPreferences.setMockInitialValues({
+        'appearance_mode': 'system',
+        'appearance_palette': oldValue,
+      });
+      expect(await AppearanceController.restore(),
+          (mode: ThemeMode.system, palette: AppPalette.classic));
+    }
+  });
+
   testWidgets('Card dimensions adapt to the phone and selected card size',
       (tester) async {
     final controller = AppearanceController();
@@ -137,6 +157,49 @@ void main() {
     }
   });
 
+  test('All ten source palettes produce accessible custom roles in both modes',
+      () {
+    final custom = AppPalette.values.where((palette) => palette.source != null);
+    expect(custom, hasLength(10));
+    expect(
+        AppPalette.values.map((palette) => palette.id).toSet(), hasLength(16));
+    for (final palette in custom) {
+      final shades = palette.source!.shades;
+      expect(shades, hasLength(6));
+      final luminances =
+          shades.map((shade) => shade.computeLuminance()).toList();
+      expect(luminances, [...luminances]..sort());
+      for (final brightness in Brightness.values) {
+        final theme = palette.theme(brightness);
+        final scheme = theme.colorScheme;
+        final design = theme.extension<PaletteDesign>()!;
+        final finance = theme.extension<FinanceColors>()!;
+        expect(palette.previewSwatches(brightness), shades);
+        expect(scheme.surface, isNot(scheme.surfaceContainer));
+        expect(theme.inputDecorationTheme.fillColor,
+            scheme.surfaceContainerLowest);
+        for (final (foreground, background) in [
+          (scheme.onSurface, scheme.surfaceContainerHighest),
+          (scheme.onSurfaceVariant, scheme.surfaceContainerHighest),
+          (scheme.onSecondary, scheme.secondary),
+          (scheme.onTertiary, scheme.tertiary),
+          (scheme.onTertiaryContainer, scheme.tertiaryContainer),
+          (scheme.onInverseSurface, scheme.inverseSurface),
+          (finance.transfer!, scheme.surfaceContainerHighest),
+          for (final color in design.header.colors) (design.onHeader, color),
+        ]) {
+          expect(_contrast(foreground, background), greaterThanOrEqualTo(4.5),
+              reason:
+                  '${palette.label} ${brightness.name}: $foreground on $background');
+        }
+        expect(_contrast(design.chartAccent, scheme.surfaceContainerLow),
+            greaterThanOrEqualTo(3));
+        expect(finance.income.g, greaterThan(finance.income.r));
+        expect(finance.expense.r, greaterThan(finance.expense.g));
+      }
+    }
+  });
+
   testWidgets('Appearance changes the existing app and System tracks the phone',
       (tester) async {
     SharedPreferences.setMockInitialValues({});
@@ -183,7 +246,7 @@ void main() {
     expect(activeTheme().colorScheme,
         AppPalette.oceanBlue.scheme(Brightness.dark));
 
-    await tester.tap(find.text('System'));
+    await tester.tap(find.text('System Default'));
     await tester.pumpAndSettle();
     expect(activeTheme().brightness, Brightness.dark);
     tester.binding.platformDispatcher.platformBrightnessTestValue =
@@ -193,8 +256,108 @@ void main() {
         AppPalette.oceanBlue.scheme(Brightness.light));
     expect(await AppearanceController.restore(),
         (mode: ThemeMode.system, palette: AppPalette.oceanBlue));
+    await tester.ensureVisible(find.text('Midnight Emerald'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Midnight Emerald'));
+    await tester.pumpAndSettle();
+    expect(activeTheme().colorScheme,
+        AppPalette.midnightEmerald.scheme(Brightness.light));
+    tester.binding.platformDispatcher.platformBrightnessTestValue =
+        Brightness.dark;
+    await tester.pumpAndSettle();
+    expect(activeTheme().colorScheme,
+        AppPalette.midnightEmerald.scheme(Brightness.dark));
     expect(
         tester.state<NavigatorState>(find.byType(Navigator)), same(navigator));
+
+    await (await SharedPreferences.getInstance()).reload();
+    final restored = await AppearanceController.restore();
+    await tester.pumpWidget(const SizedBox.shrink());
+    await tester.pumpWidget(MyApp(appearance: restored));
+    // The first frame already uses the restored theme, while startup is pending.
+    expect(Theme.of(tester.element(find.byType(Scaffold))).colorScheme,
+        AppPalette.midnightEmerald.scheme(Brightness.dark));
+    await tester.pumpAndSettle();
+    tester.state<NavigatorState>(find.byType(Navigator)).push<void>(
+        MaterialPageRoute(builder: (_) => const AppearanceScreen()));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(find.text('Reset to Classic'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Reset to Classic'));
+    await tester.pumpAndSettle();
+    expect(
+        activeTheme().colorScheme, AppPalette.classic.scheme(Brightness.dark));
+    expect(await AppearanceController.restore(),
+        (mode: ThemeMode.system, palette: AppPalette.classic));
     expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Theme gallery and Material controls fit compact phone widths',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    addTearDown(tester.view.resetDevicePixelRatio);
+    addTearDown(tester.view.resetPhysicalSize);
+    final controller = AppearanceController();
+    addTearDown(controller.dispose);
+    SharedPreferences.setMockInitialValues({});
+
+    for (final (width, scale) in [(320.0, 1.0), (392.0, 1.3), (460.0, 1.9)]) {
+      tester.view.physicalSize = Size(width, 720);
+      for (final brightness in Brightness.values) {
+        await tester.pumpWidget(AppearanceScope(
+          controller: controller,
+          child: MaterialApp(
+            theme: AppPalette.sunsetCoral.theme(brightness),
+            builder: (context, child) => MediaQuery(
+              data: MediaQuery.of(context)
+                  .copyWith(textScaler: TextScaler.linear(scale)),
+              child: child!,
+            ),
+            home: const AppearanceScreen(),
+          ),
+        ));
+        await tester.pumpAndSettle();
+        final modeSelector = find.byType(SegmentedButton<ThemeMode>);
+        final sizeSelectors = find.byType(SegmentedButton<DisplaySize>);
+        final direction = scale > 1.5 ? Axis.vertical : Axis.horizontal;
+        expect(
+            tester.widget<SegmentedButton<ThemeMode>>(modeSelector).direction,
+            direction);
+        expect(sizeSelectors, findsNWidgets(2));
+        expect(
+            tester
+                .widgetList<SegmentedButton<DisplaySize>>(sizeSelectors)
+                .map((selector) => selector.direction),
+            everyElement(direction));
+        if (width == 320 && brightness == Brightness.light) {
+          await tester.ensureVisible(modeSelector);
+          await tester.pumpAndSettle();
+          await tester.tap(find.text('System Default'));
+          await tester.tap(find.descendant(
+              of: sizeSelectors.first, matching: find.text('Small')));
+          await tester.tap(find.descendant(
+              of: sizeSelectors.last, matching: find.text('Large')));
+          await tester.pumpAndSettle();
+          expect((await AppearanceController.restore()).mode, ThemeMode.system);
+          expect(await AppearanceController.restoreSizes(),
+              (font: DisplaySize.small, card: DisplaySize.large));
+        }
+        await tester.ensureVisible(find.text('Burnt Copper'));
+        await tester.pumpAndSettle();
+        showDialog<void>(
+          context: tester.element(find.byType(AppearanceScreen)),
+          builder: (_) => const AlertDialog(
+            title: Text('Add transaction'),
+            content:
+                TextField(decoration: InputDecoration(labelText: 'Amount')),
+          ),
+        );
+        await tester.pumpAndSettle();
+        expect(find.byType(TextField), findsOneWidget);
+        expect(tester.takeException(), isNull);
+        tester.state<NavigatorState>(find.byType(Navigator)).pop();
+        await tester.pumpAndSettle();
+      }
+    }
   });
 }

@@ -42,7 +42,9 @@ class _AccountsScreenState extends State<AccountsScreen> {
   Future<void> _refresh() async {
     if (!mounted) return;
     final data = FinanceAccounts.list();
-    setState(() => _data = data);
+    setState(() {
+      _data = data;
+    });
     await widget.onChanged();
   }
 
@@ -52,16 +54,22 @@ class _AccountsScreenState extends State<AccountsScreen> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        backgroundColor: Colors.transparent,
-        appBar: AppBar(title: const Text('Accounts')),
+        appBar: const CurvedGradientAppBar(
+          title: 'Accounts',
+          automaticallyImplyLeading: true,
+        ),
         body: FutureBuilder<List<FinanceAccount>>(
             future: _data,
             builder: (context, snapshot) {
               if (snapshot.hasError) {
                 return Center(
                     child: TextButton.icon(
-                        onPressed: () =>
-                            setState(() => _data = FinanceAccounts.list()),
+                        onPressed: () {
+                          final data = FinanceAccounts.list();
+                          setState(() {
+                            _data = data;
+                          });
+                        },
                         icon: const Icon(Icons.refresh),
                         label: const Text('Could not load accounts. Retry')));
               }
@@ -79,46 +87,58 @@ class _AccountsScreenState extends State<AccountsScreen> {
                   onRefresh: _refresh,
                   child: ListView(
                     physics: const AlwaysScrollableScrollPhysics(),
-                    padding: const EdgeInsets.all(12),
+                    padding: EdgeInsets.fromLTRB(
+                      12,
+                      CurvedGradientAppBar.contentTopSpacing,
+                      12,
+                      12 + MediaQuery.paddingOf(context).bottom,
+                    ),
                     children: [
-                      DashboardPanel(
-                          child: Column(
-                              crossAxisAlignment: CrossAxisAlignment.start,
-                              children: [
-                            const Text('Available across active accounts'),
-                            Text(dashboardMoney(cash / 100),
-                                style:
-                                    Theme.of(context).textTheme.headlineMedium),
-                            const SizedBox(height: 8),
-                            Text(
-                                'Credit card outstanding  ${dashboardMoney(outstanding / 100)}'),
-                            const SizedBox(height: 4),
-                            Text(
-                                'Based on opening balances and recorded transactions',
-                                style: Theme.of(context).textTheme.bodySmall),
-                          ])),
-                      const SizedBox(height: 10),
-                      Wrap(spacing: 8, runSpacing: 4, children: [
-                        FilledButton.icon(
-                            onPressed: () => _change(_editAccount(context)),
-                            icon: const Icon(Icons.add),
-                            label: const Text('New account')),
-                        if (active.length >= 2)
-                          OutlinedButton.icon(
-                              onPressed: () => _change(
-                                  showTransferEditor(context, accounts)),
-                              icon: const Icon(Icons.swap_horiz),
-                              label: const Text('Transfer')),
-                      ]),
                       if (accounts.isEmpty)
-                        const Padding(
-                            padding: EdgeInsets.symmetric(vertical: 18),
-                            child: Text(
-                                'Create an account to track a separate balance. Cash and Online entries can stay unassigned.')),
-                      for (final a in accounts) ...[
-                        const SizedBox(height: 8),
-                        AccountCard(
-                            account: a, onTap: () => _showAccount(a, accounts)),
+                        _AccountsEmptyState(
+                          onAdd: () => _change(_editAccount(context)),
+                        )
+                      else ...[
+                        DashboardPanel(
+                            child: Column(
+                                crossAxisAlignment: CrossAxisAlignment.start,
+                                children: [
+                              const Text('Available across active accounts'),
+                              Text(dashboardMoney(cash / 100),
+                                  style: Theme.of(context)
+                                      .textTheme
+                                      .headlineMedium
+                                      ?.copyWith(
+                                        fontWeight: FontWeight.w700,
+                                        fontFeatures: moneyFeatures,
+                                      )),
+                              const SizedBox(height: 8),
+                              Text(
+                                  'Credit card outstanding  ${dashboardMoney(outstanding / 100)}'),
+                              const SizedBox(height: 4),
+                              Text(
+                                  'Based on opening balances and recorded transactions',
+                                  style: Theme.of(context).textTheme.bodySmall),
+                            ])),
+                        const SizedBox(height: 10),
+                        Wrap(spacing: 8, runSpacing: 4, children: [
+                          FilledButton.icon(
+                              onPressed: () => _change(_editAccount(context)),
+                              icon: const Icon(Icons.add),
+                              label: const Text('New account')),
+                          if (active.length >= 2)
+                            OutlinedButton.icon(
+                                onPressed: () => _change(
+                                    showTransferEditor(context, accounts)),
+                                icon: const Icon(Icons.swap_horiz),
+                                label: const Text('Transfer')),
+                        ]),
+                        for (final a in accounts) ...[
+                          const SizedBox(height: 8),
+                          AccountCard(
+                              account: a,
+                              onTap: () => _showAccount(a, accounts)),
+                        ],
                       ],
                     ],
                   ));
@@ -136,6 +156,47 @@ class _AccountsScreenState extends State<AccountsScreen> {
               onChanged: widget.onChanged,
             )));
     if (mounted) await _refresh();
+  }
+}
+
+class _AccountsEmptyState extends StatelessWidget {
+  const _AccountsEmptyState({required this.onAdd});
+
+  final VoidCallback onAdd;
+
+  @override
+  Widget build(BuildContext context) {
+    final theme = Theme.of(context);
+    final colors = theme.colorScheme;
+    return DashboardPanel(
+      padding: const EdgeInsets.all(16),
+      child: Column(
+        crossAxisAlignment: CrossAxisAlignment.start,
+        children: [
+          CircleAvatar(
+            backgroundColor: colors.primaryContainer,
+            foregroundColor: colors.onPrimaryContainer,
+            child: const Icon(Icons.account_balance_wallet_outlined),
+          ),
+          const SizedBox(height: 12),
+          Text('No accounts yet', style: theme.textTheme.titleLarge),
+          const SizedBox(height: 8),
+          Text(
+            'Add a bank account, cash account, or credit card to track its balance separately. '
+            'You can still record transactions without choosing an account.',
+            style: theme.textTheme.bodyMedium?.copyWith(
+              color: colors.onSurfaceVariant,
+            ),
+          ),
+          const SizedBox(height: 16),
+          FilledButton.icon(
+            onPressed: onAdd,
+            icon: const Icon(Icons.add),
+            label: const Text('New account'),
+          ),
+        ],
+      ),
+    );
   }
 }
 
@@ -248,35 +309,38 @@ class _AccountHistoryState extends State<_AccountHistory> {
 
   @override
   Widget build(BuildContext context) => Scaffold(
-        appBar: AppBar(title: Text(_account.name), actions: [
-          PopupMenuButton<_HistoryAction>(
-              tooltip: 'Account actions',
-              onSelected: _act,
-              itemBuilder: (_) => [
-                    const PopupMenuItem(
-                        value: _HistoryAction.edit,
-                        child: Text('Edit account')),
-                    PopupMenuItem(
-                        value: _HistoryAction.archive,
-                        child: Text(_account.archived
-                            ? 'Unarchive'
-                            : 'Archive account')),
-                    if (!_account.archived) ...[
-                      const PopupMenuItem(
-                          value: _HistoryAction.add,
-                          child: Text('Add transaction')),
-                      if (_accounts.where((a) => !a.archived).length >= 2)
+        appBar: CurvedGradientAppBar(
+            title: _account.name,
+            automaticallyImplyLeading: true,
+            actions: [
+              PopupMenuButton<_HistoryAction>(
+                  tooltip: 'Account actions',
+                  onSelected: _act,
+                  itemBuilder: (_) => [
+                        const PopupMenuItem(
+                            value: _HistoryAction.edit,
+                            child: Text('Edit account')),
                         PopupMenuItem(
-                            value: _HistoryAction.transfer,
-                            child: Text(_account.isCreditCard
-                                ? 'Record repayment'
-                                : 'Transfer')),
-                      const PopupMenuItem(
-                          value: _HistoryAction.import,
-                          child: Text('Import bank statement PDF')),
-                    ],
-                  ]),
-        ]),
+                            value: _HistoryAction.archive,
+                            child: Text(_account.archived
+                                ? 'Unarchive'
+                                : 'Archive account')),
+                        if (!_account.archived) ...[
+                          const PopupMenuItem(
+                              value: _HistoryAction.add,
+                              child: Text('Add transaction')),
+                          if (_accounts.where((a) => !a.archived).length >= 2)
+                            PopupMenuItem(
+                                value: _HistoryAction.transfer,
+                                child: Text(_account.isCreditCard
+                                    ? 'Record repayment'
+                                    : 'Transfer')),
+                          const PopupMenuItem(
+                              value: _HistoryAction.import,
+                              child: Text('Import bank statement PDF')),
+                        ],
+                      ]),
+            ]),
         body: FutureBuilder<List<Rec>>(
             future: _history,
             builder: (context, snapshot) {
@@ -292,7 +356,12 @@ class _AccountHistoryState extends State<_AccountHistory> {
               }
               final names = {for (final a in _accounts) a.id: a.name};
               return ListView.builder(
-                  padding: const EdgeInsets.all(12),
+                  padding: EdgeInsets.fromLTRB(
+                    12,
+                    CurvedGradientAppBar.contentTopSpacing,
+                    12,
+                    12 + MediaQuery.paddingOf(context).bottom,
+                  ),
                   itemCount: entries.isEmpty ? 2 : entries.length + 1,
                   itemBuilder: (_, i) {
                     if (i == 0) {

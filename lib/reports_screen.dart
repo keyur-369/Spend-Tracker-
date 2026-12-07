@@ -180,11 +180,15 @@ class _ReportsScreenState extends State<ReportsScreen> {
               final theme = Theme.of(context);
               final scheme = theme.colorScheme;
               final colors = FinanceColors.of(context);
+              final design = theme.extension<PaletteDesign>();
+              final chartSurface =
+                  design == null ? null : scheme.surfaceContainerLow;
               final pdf = report.pdf;
               final categories = spendingCategories(pdf.allTxns);
               final categoryColors = resolveCategoryColors(
                 scheme,
                 categories.expand((c) => c.categories),
+                surface: chartSurface,
               );
               final names = {
                 for (final account in widget.accounts) account.id: account.name
@@ -195,161 +199,168 @@ class _ReportsScreenState extends State<ReportsScreen> {
                   padding: EdgeInsets.fromLTRB(
                       12, 16, 12, 16 + MediaQuery.paddingOf(context).bottom),
                   children: [
-                DashboardPanel(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Wrap(spacing: 8, runSpacing: 4, children: [
-                        OutlinedButton.icon(
-                            onPressed: _selectRange,
-                            icon: const Icon(Icons.date_range_outlined),
-                            label: Text(_custom == null
-                                ? DateFormat.yMMMM().format(widget.month)
-                                : dateRangeLabel(_custom!))),
-                        if (_custom != null)
-                          TextButton(
-                              onPressed: () => setState(() {
-                                    _custom = null;
-                                    _data = _load();
-                                  }),
-                              child: const Text('Use selected month')),
-                        FilledButton.tonalIcon(
-                            onPressed: pdf.allTxns.isEmpty
-                                ? null
-                                : () => Navigator.push(
-                                    context,
-                                    MaterialPageRoute<void>(
-                                        builder: (_) => MonthReportScreen(
-                                            month: pdf.month, data: pdf))),
-                            icon: const Icon(Icons.picture_as_pdf_outlined),
-                            label: const Text('Export PDF')),
-                      ]),
-                      if (_account != null || _categories.isNotEmpty)
-                        Padding(
-                            padding: const EdgeInsets.only(top: 8),
-                            child: Text([
-                              if (_account case final String id)
-                                names[id] ?? legacyAccountLabel(id),
-                              if (_categories.isNotEmpty)
-                                _categories.map(categoryLabel).join(', '),
-                            ].join(' · '))),
-                      const SizedBox(height: 12),
-                      Wrap(spacing: 20, runSpacing: 8, children: [
-                        _figure(theme, 'Spent', pdf.totalSpent, colors.expense),
-                        _figure(theme, 'Received', pdf.totalReceived,
-                            colors.income),
-                        _figure(theme, 'Net', pdf.net, scheme.onSurface),
-                        _figure(
-                            theme,
-                            'Average daily spending',
-                            pdf.totalSpent / report.daily.length,
-                            scheme.onSurface),
-                      ]),
-                    ])),
-                const SizedBox(height: 10),
-                SpendingBreakdown(
-                    categories: categories,
-                    total: pdf.totalSpent,
-                    categoryColors: categoryColors),
-                const SizedBox(height: 10),
-                DashboardPanel(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text('Daily spending',
-                          style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 10),
-                      if (pdf.totalSpent <= 0)
-                        const Text('No spending in this period')
-                      else ...[
-                        Text(
-                            'Peak day  ${dashboardMoney(report.daily.reduce(math.max))}',
-                            style: theme.textTheme.bodySmall),
-                        const SizedBox(height: 8),
-                        Semantics(
-                            label: 'Daily spending trend',
-                            child: SizedBox(
-                                width: double.infinity,
-                                height: cardDimension(context, 82),
-                                child: CustomPaint(
-                                    painter: _DailyTrend(
-                                        report.daily,
-                                        scheme.primary,
-                                        scheme.outlineVariant)))),
-                        Row(children: [
-                          Expanded(
-                              child: Text(
-                                  DateFormat.MMMd().format(_range.start),
-                                  style: theme.textTheme.bodySmall)),
-                          Text(DateFormat.MMMd().format(_range.end),
-                              style: theme.textTheme.bodySmall),
-                        ]),
-                      ],
-                    ])),
-                const SizedBox(height: 10),
-                DashboardPanel(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text(
-                          _custom == null
-                              ? 'Monthly spending comparison'
-                              : 'Spending by period',
-                          style: theme.textTheme.titleMedium),
-                      const SizedBox(height: 8),
-                      _comparison('Selected period', pdf.totalSpent,
-                          comparisonMax, scheme.primary),
-                      const SizedBox(height: 8),
-                      _comparison(report.comparison, report.previousSpent,
-                          comparisonMax, scheme.secondary),
-                    ])),
-                const SizedBox(height: 10),
-                DashboardPanel(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text('Account activity',
-                          style: theme.textTheme.titleMedium),
-                      if (report.byAccount.isEmpty)
-                        const Text('No income or expenses in this period'),
-                      for (final entry in report.byAccount.entries)
-                        ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            title: Text(names[entry.key] ??
-                                legacyAccountLabel(entry.key)),
-                            subtitle: Text(
-                                '${dashboardMoney(entry.value.spent)} spent · ${dashboardMoney(entry.value.received)} received')),
-                    ])),
-                const SizedBox(height: 10),
-                DashboardPanel(
-                    child: Column(
-                        crossAxisAlignment: CrossAxisAlignment.start,
-                        children: [
-                      Text('Highest spending categories',
-                          style: theme.textTheme.titleMedium),
-                      if (categories.isEmpty)
-                        const Text('No categories with spending'),
-                      for (final category in categories.take(5))
-                        ListTile(
-                            contentPadding: EdgeInsets.zero,
-                            dense: true,
-                            leading: Icon(
-                              Icons.circle,
-                              size: 12,
-                              color: category.categories.length == 1
-                                  ? (categoryColors[
-                                          category.categories.single] ??
-                                      categoryColor(
-                                          scheme, category.categories.single))
-                                  : otherCategoryColor(scheme),
-                            ),
-                            minLeadingWidth: 16,
-                            horizontalTitleGap: 10,
-                            title: Text(category.label),
-                            trailing: Text(dashboardMoney(category.amount))),
-                    ])),
-              ]);
+                    DashboardPanel(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Wrap(spacing: 8, runSpacing: 4, children: [
+                            OutlinedButton.icon(
+                                onPressed: _selectRange,
+                                icon: const Icon(Icons.date_range_outlined),
+                                label: Text(_custom == null
+                                    ? DateFormat.yMMMM().format(widget.month)
+                                    : dateRangeLabel(_custom!))),
+                            if (_custom != null)
+                              TextButton(
+                                  onPressed: () => setState(() {
+                                        _custom = null;
+                                        _data = _load();
+                                      }),
+                                  child: const Text('Use selected month')),
+                            FilledButton.tonalIcon(
+                                onPressed: pdf.allTxns.isEmpty
+                                    ? null
+                                    : () => Navigator.push(
+                                        context,
+                                        MaterialPageRoute<void>(
+                                            builder: (_) => MonthReportScreen(
+                                                month: pdf.month, data: pdf))),
+                                icon: const Icon(Icons.picture_as_pdf_outlined),
+                                label: const Text('Export PDF')),
+                          ]),
+                          if (_account != null || _categories.isNotEmpty)
+                            Padding(
+                                padding: const EdgeInsets.only(top: 8),
+                                child: Text([
+                                  if (_account case final String id)
+                                    names[id] ?? legacyAccountLabel(id),
+                                  if (_categories.isNotEmpty)
+                                    _categories.map(categoryLabel).join(', '),
+                                ].join(' · '))),
+                          const SizedBox(height: 12),
+                          Wrap(spacing: 20, runSpacing: 8, children: [
+                            _figure(
+                                theme, 'Spent', pdf.totalSpent, colors.expense),
+                            _figure(theme, 'Received', pdf.totalReceived,
+                                colors.income),
+                            _figure(theme, 'Net', pdf.net, scheme.onSurface),
+                            _figure(
+                                theme,
+                                'Average daily spending',
+                                pdf.totalSpent / report.daily.length,
+                                scheme.onSurface),
+                          ]),
+                        ])),
+                    const SizedBox(height: 10),
+                    SpendingBreakdown(
+                        categories: categories,
+                        total: pdf.totalSpent,
+                        categoryColors: categoryColors),
+                    const SizedBox(height: 10),
+                    DashboardPanel(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text('Daily spending',
+                              style: theme.textTheme.titleMedium),
+                          const SizedBox(height: 10),
+                          if (pdf.totalSpent <= 0)
+                            const Text('No spending in this period')
+                          else ...[
+                            Text(
+                                'Peak day  ${dashboardMoney(report.daily.reduce(math.max))}',
+                                style: theme.textTheme.bodySmall),
+                            const SizedBox(height: 8),
+                            Semantics(
+                                label: 'Daily spending trend',
+                                child: SizedBox(
+                                    width: double.infinity,
+                                    height: cardDimension(context, 82),
+                                    child: CustomPaint(
+                                        painter: _DailyTrend(
+                                            report.daily,
+                                            design == null
+                                                ? scheme.primary
+                                                : colors.expense,
+                                            design?.chartAccent
+                                                    .withValues(alpha: .35) ??
+                                                scheme.outlineVariant)))),
+                            Row(children: [
+                              Expanded(
+                                  child: Text(
+                                      DateFormat.MMMd().format(_range.start),
+                                      style: theme.textTheme.bodySmall)),
+                              Text(DateFormat.MMMd().format(_range.end),
+                                  style: theme.textTheme.bodySmall),
+                            ]),
+                          ],
+                        ])),
+                    const SizedBox(height: 10),
+                    DashboardPanel(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text(
+                              _custom == null
+                                  ? 'Monthly spending comparison'
+                                  : 'Spending by period',
+                              style: theme.textTheme.titleMedium),
+                          const SizedBox(height: 8),
+                          _comparison('Selected period', pdf.totalSpent,
+                              comparisonMax, scheme.primary),
+                          const SizedBox(height: 8),
+                          _comparison(report.comparison, report.previousSpent,
+                              comparisonMax, scheme.secondary),
+                        ])),
+                    const SizedBox(height: 10),
+                    DashboardPanel(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text('Account activity',
+                              style: theme.textTheme.titleMedium),
+                          if (report.byAccount.isEmpty)
+                            const Text('No income or expenses in this period'),
+                          for (final entry in report.byAccount.entries)
+                            ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                title: Text(names[entry.key] ??
+                                    legacyAccountLabel(entry.key)),
+                                subtitle: Text(
+                                    '${dashboardMoney(entry.value.spent)} spent · ${dashboardMoney(entry.value.received)} received')),
+                        ])),
+                    const SizedBox(height: 10),
+                    DashboardPanel(
+                        child: Column(
+                            crossAxisAlignment: CrossAxisAlignment.start,
+                            children: [
+                          Text('Highest spending categories',
+                              style: theme.textTheme.titleMedium),
+                          if (categories.isEmpty)
+                            const Text('No categories with spending'),
+                          for (final category in categories.take(5))
+                            ListTile(
+                                contentPadding: EdgeInsets.zero,
+                                dense: true,
+                                leading: Icon(
+                                  Icons.circle,
+                                  size: 12,
+                                  color: category.categories.length == 1
+                                      ? (categoryColors[
+                                              category.categories.single] ??
+                                          categoryColor(scheme,
+                                              category.categories.single))
+                                      : otherCategoryColor(scheme,
+                                          surface: chartSurface),
+                                ),
+                                minLeadingWidth: 16,
+                                horizontalTitleGap: 10,
+                                title: Text(category.label),
+                                trailing:
+                                    Text(dashboardMoney(category.amount))),
+                        ])),
+                  ]);
             }),
       );
 

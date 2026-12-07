@@ -19,6 +19,7 @@
         android:orientation="vertical">
 
         <TextView
+            android:id="@+id/mini_spent_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:letterSpacing="0.12"
@@ -53,6 +54,7 @@
         android:orientation="vertical">
 
         <TextView
+            android:id="@+id/mini_received_label"
             android:layout_width="wrap_content"
             android:layout_height="wrap_content"
             android:letterSpacing="0.12"

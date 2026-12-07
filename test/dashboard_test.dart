@@ -5,12 +5,17 @@ import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_test/flutter_test.dart';
 import 'package:shared_preferences/shared_preferences.dart';
+import 'package:spend_tracker/account_name_button.dart';
+import 'package:spend_tracker/accounts_screen.dart';
 import 'package:spend_tracker/app_theme.dart';
 import 'package:spend_tracker/cloud_status.dart';
 import 'package:spend_tracker/dashboard_widgets.dart';
 import 'package:spend_tracker/db.dart';
+import 'package:spend_tracker/future_payments.dart';
 import 'package:spend_tracker/home_screen.dart';
 import 'package:spend_tracker/future_payments_screen.dart';
+import 'package:spend_tracker/settings_screen.dart';
+import 'package:spend_tracker/transaction_editor.dart';
 import 'package:sqflite_common_ffi/sqflite_ffi.dart';
 
 Future<void> _waitFor(WidgetTester tester, Finder finder) async {
@@ -58,25 +63,77 @@ void main() {
     await directory.delete(recursive: true);
   });
 
-  testWidgets('Pay Later saves a scheduled payment and updates Home',
+  testWidgets('Payment sheet validates, saves and edits on a compact phone',
       (tester) async {
-    var savedName = '';
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    FuturePayment? saved;
     await tester.pumpWidget(MaterialApp(
+      theme: AppPalette.glacierBlue.theme(Brightness.light),
       home: FuturePaymentsScreen(
         owner: 'dashboard-test',
         embedded: false,
-        onPaymentsChanged: (payments) => savedName = payments.single.name,
+        onPaymentsChanged: (payments) => saved = payments.singleOrNull,
       ),
     ));
     await _waitFor(tester, find.text('Add payment'));
     await tester.pumpAndSettle();
     await tester.tap(find.text('Add payment'));
     await tester.pumpAndSettle();
-    await tester.enterText(find.byType(TextFormField).first, 'Internet bill');
-    await tester.enterText(find.byType(TextFormField).at(1), '450');
+    expect(find.byType(BottomSheet), findsOneWidget);
+    final billName = find.widgetWithText(TextFormField, 'Bill name');
+    final amount = find.widgetWithText(TextFormField, 'Amount');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a bill name'), findsOneWidget);
+    expect(find.text('Enter an amount with up to 2 decimal places'),
+        findsOneWidget);
+
+    await tester.enterText(amount, '450.20');
+    await tester.enterText(billName, 'Internet bill');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.text('Save')).bottom, lessThan(360));
+    expect(tester.takeException(), isNull);
+    tester.view.resetViewInsets();
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+
+    final nextMonth = FuturePayment.nextMonth(DateTime.now());
+    await tester.ensureVisible(find.text('Due date'));
+    await tester.tap(find.text('Due date'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('15'));
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
     await tester.tap(find.text('Save'));
     await _waitFor(tester, find.widgetWithText(ListTile, 'Internet bill'));
-    expect(savedName, 'Internet bill');
+    expect(saved?.name, 'Internet bill');
+    expect(saved?.amountPaise, 45020);
+    expect(saved?.dueDate, DateTime(nextMonth.year, nextMonth.month, 15));
+
+    final paymentActions = find.byTooltip('Payment actions').hitTestable();
+    if (paymentActions.evaluate().isEmpty) {
+      await tester.drag(find.byType(ListView), const Offset(0, -120));
+      await tester.pumpAndSettle();
+    }
+    expect(paymentActions, findsOneWidget);
+    await tester.tap(paymentActions);
+    await tester.pumpAndSettle();
+    await tester.tap(find.text('Edit'));
+    await tester.pumpAndSettle();
+    expect(find.text('Edit payment'), findsOneWidget);
+    expect(tester.widget<TextFormField>(amount).controller!.text, '450.20');
+    await tester.enterText(amount, '475.25');
+    await tester.enterText(billName, 'Broadband bill');
+    await tester.tap(find.text('Save'));
+    await _waitFor(tester, find.widgetWithText(ListTile, 'Broadband bill'));
+    expect(saved?.amountPaise, 47525);
+    expect(saved?.dueDate, DateTime(nextMonth.year, nextMonth.month, 15));
+    expect(tester.takeException(), isNull);
   });
 
   testWidgets(
@@ -116,8 +173,9 @@ void main() {
     await tester.tap(find.byTooltip('Add future payment'));
     await tester.pumpAndSettle();
     expect(find.text('Add payment'), findsOneWidget);
-    await tester.enterText(find.byType(TextFormField).first, 'Internet bill');
-    await tester.enterText(find.byType(TextFormField).at(1), '450');
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Bill name'), 'Internet bill');
+    await tester.enterText(find.widgetWithText(TextFormField, 'Amount'), '450');
     await tester.tap(find.text('Save'));
     await _waitFor(tester, find.widgetWithText(ListTile, 'Internet bill'));
     await tester.pumpAndSettle();
@@ -165,6 +223,214 @@ void main() {
     expect(tester.takeException(), isNull);
   });
 
+  testWidgets('Transaction sheet validates, saves and edits on a compact phone',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(320, 640);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppPalette.glacierBlue.theme(Brightness.light),
+      home: const HomeScreen(futurePaymentsOwner: 'dashboard-test'),
+    ));
+    await _waitFor(tester, find.text('Net this month'));
+    await tester.tap(find.byTooltip('Add transaction'));
+    await tester.pumpAndSettle();
+    expect(find.byType(BottomSheet), findsOneWidget);
+    Finder option(String label) => find.descendant(
+          of: find.byType(TransactionEditor),
+          matching: find.text(label),
+        );
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+    expect(find.text('Enter a valid amount'), findsOneWidget);
+
+    final amount = find.widgetWithText(TextFormField, 'Amount');
+    final remark = find.widgetWithText(TextFormField, 'Remark');
+    await tester.enterText(amount, '88.50');
+    await tester.enterText(remark, 'Birthday gift');
+    tester.view.viewInsets = const FakeViewPadding(bottom: 280);
+    await tester.pumpAndSettle();
+    expect(tester.getRect(find.text('Add')).bottom, lessThan(360));
+    expect(tester.takeException(), isNull);
+
+    tester.view.resetViewInsets();
+    tester.testTextInput.hide();
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(option('Date'));
+    await tester.tap(option('Date'));
+    await tester.pumpAndSettle();
+    expect(find.byType(DatePickerDialog), findsOneWidget);
+    await tester.tap(find.text('OK'));
+    await tester.pumpAndSettle();
+    await tester.ensureVisible(option('Received'));
+    await tester.tap(option('Received'));
+    await tester.ensureVisible(option('Online'));
+    await tester.tap(option('Online'));
+    await tester.tap(find.text('Add'));
+    await tester.pumpAndSettle();
+
+    final row = find.widgetWithText(TransactionRow, 'Birthday gift');
+    await _waitFor(tester, find.text(dashboardMoney(208.50)));
+    final visibleRow = row.hitTestable();
+    for (var i = 0; i < 8 && visibleRow.evaluate().isEmpty; i++) {
+      await tester.drag(find.byType(CustomScrollView), const Offset(0, -160));
+      await tester.pumpAndSettle();
+    }
+    expect(visibleRow, findsOneWidget);
+    expect(tester.widget<TransactionRow>(row).row,
+        containsPair('party', 'online'));
+    expect(
+        tester.widget<TransactionRow>(row).row, containsPair('type', 'credit'));
+    await tester.tap(visibleRow);
+    await tester.pumpAndSettle();
+    expect(find.text('Edit transaction'), findsOneWidget);
+    expect(tester.widget<TextFormField>(amount).controller!.text, '88.5');
+    await tester.enterText(amount, '99');
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    await _waitFor(tester, find.text('+${dashboardMoney(99)}'));
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Manage accounts has a themed background and can add an account',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 760);
+    addTearDown(tester.view.reset);
+    final theme = AppPalette.glacierBlue.theme(Brightness.light);
+    await tester.pumpWidget(MaterialApp(
+      theme: theme,
+      home: const HomeScreen(futurePaymentsOwner: 'dashboard-test'),
+    ));
+    await _waitFor(tester, find.text('Net this month'));
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final manage = find.text('Manage accounts');
+    await tester.scrollUntilVisible(
+      manage,
+      160,
+      scrollable: find.descendant(
+        of: find.byType(SettingsScreen),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(manage);
+    await tester.pumpAndSettle();
+    final accounts = find.byType(AccountsScreen);
+    await _waitFor(tester, find.text('No accounts yet'));
+    final scaffold = tester.widget<Scaffold>(
+      find.descendant(of: accounts, matching: find.byType(Scaffold)),
+    );
+    expect(scaffold.appBar, isA<CurvedGradientAppBar>());
+    expect(scaffold.backgroundColor ?? theme.scaffoldBackgroundColor,
+        theme.colorScheme.surface);
+
+    await tester.tap(find.text('New account'));
+    await tester.pumpAndSettle();
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Account name'), 'Daily cash');
+    await tester.enterText(
+        find.widgetWithText(TextFormField, 'Opening balance'), '2500');
+    await tester.ensureVisible(find.text('Save'));
+    await tester.tap(find.text('Save'));
+    await tester.pumpAndSettle();
+    final account = find.widgetWithText(AccountCard, 'Daily cash');
+    await _waitFor(tester, account);
+    expect(find.text('Available across active accounts'), findsOneWidget);
+    expect(tester.widget<AccountCard>(account).account.balancePaise, 250000);
+    await tester.tap(account);
+    await tester.pumpAndSettle();
+    await _waitFor(tester, find.text('No account transactions'));
+    expect(
+      find.descendant(
+          of: find.byType(CurvedGradientAppBar),
+          matching: find.text('Daily cash')),
+      findsOneWidget,
+    );
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('About opens themed license notices from Settings',
+      (tester) async {
+    tester.view.devicePixelRatio = 1;
+    tester.view.physicalSize = const Size(360, 760);
+    addTearDown(tester.view.reset);
+    await tester.pumpWidget(MaterialApp(
+      theme: AppPalette.glacierBlue.theme(Brightness.light),
+      home: const HomeScreen(futurePaymentsOwner: 'dashboard-test'),
+    ));
+    await _waitFor(tester, find.text('Net this month'));
+    await tester.tap(find.text('Settings'));
+    await tester.pumpAndSettle();
+    final about = find.text('About Spend Tracker');
+    await tester.scrollUntilVisible(
+      about,
+      180,
+      scrollable: find.descendant(
+        of: find.byType(SettingsScreen),
+        matching: find.byType(Scrollable),
+      ),
+    );
+    await tester.tap(about);
+    await tester.pumpAndSettle();
+    expect(
+      find.widgetWithText(CurvedGradientAppBar, 'About Spend Tracker'),
+      findsOneWidget,
+    );
+    expect(find.text('Track daily spending, income, and upcoming bills.'),
+        findsOneWidget);
+
+    await tester.tap(find.text('Open-source licenses'));
+    await tester.pump();
+    await tester.pump(const Duration(milliseconds: 400));
+    final list = find.byWidgetPredicate((widget) =>
+        widget is ListView &&
+        widget.childrenDelegate is SliverChildBuilderDelegate);
+    await _waitFor(tester, list);
+    await tester.pumpAndSettle();
+    final inter = find.widgetWithText(ListTile, 'Inter');
+    await tester.scrollUntilVisible(
+      inter,
+      320,
+      maxScrolls: 60,
+      scrollable: find.descendant(of: list, matching: find.byType(Scrollable)),
+    );
+    await tester.tap(inter);
+    await tester.pumpAndSettle();
+    expect(find.widgetWithText(CurvedGradientAppBar, 'Inter'), findsOneWidget);
+    expect(find.textContaining('SIL OPEN FONT LICENSE'), findsOneWidget);
+    expect(find.byType(SelectionArea), findsOneWidget);
+    expect(tester.takeException(), isNull);
+  });
+
+  testWidgets('Account button only floats the display name and dismisses it',
+      (tester) async {
+    await tester.pumpWidget(const MaterialApp(
+      home: Scaffold(
+        body: Align(
+          alignment: Alignment.topLeft,
+          child: SizedBox.square(
+            dimension: 48,
+            child: AccountNameButton(name: '  Taylor Patel  '),
+          ),
+        ),
+      ),
+    ));
+    expect(find.text('Taylor Patel'), findsNothing);
+    final button = find.byType(AccountNameButton);
+    await tester.tap(button);
+    await tester.pump();
+    final name = find.text('Taylor Patel');
+    expect(name, findsOneWidget);
+    expect(
+        tester.getTopLeft(name).dy, greaterThan(tester.getRect(button).bottom));
+    expect(find.byType(BottomSheet), findsNothing);
+    await tester.pump(const Duration(seconds: 2));
+    await tester.pump();
+    expect(name, findsNothing);
+    expect(tester.takeException(), isNull);
+  });
+
   for (final (palette, brightness, size, textScale) in [
     (AppPalette.classic, Brightness.light, const Size(392, 800), 1.0),
     (AppPalette.oceanBlue, Brightness.dark, const Size(320, 640), 1.3),
@@ -182,13 +448,16 @@ void main() {
               textScaler: TextScaler.linear(textScale),
             ),
             child: child!),
-        home: const HomeScreen(),
+        home: const HomeScreen(futurePaymentsOwner: 'dashboard-test'),
       ));
       await _waitFor(tester, find.text('Net this month'));
       expect(find.text('₹100'), findsOneWidget);
       final header = find.byType(AppBar);
       final appBar = tester.widget<AppBar>(header);
       final headerBounds = tester.getRect(header);
+      final homeGap = tester.getTopLeft(find.byType(MonthlySummaryCard)).dy -
+          headerBounds.bottom;
+      expect(homeGap, 10);
       expect(headerBounds.width, size.width);
       expect(headerBounds.height, 88);
       expect(tester.getSize(find.byWidget(appBar.flexibleSpace!)),
@@ -202,7 +471,7 @@ void main() {
       expect(decoration.borderRadius,
           const BorderRadius.vertical(bottom: Radius.circular(28)));
       final controls = [
-        find.byTooltip('Account'),
+        find.byType(AccountNameButton),
         find.byTooltip('Previous month'),
         find.byTooltip('Next month'),
         find.byType(CloudStatusButton),
@@ -220,8 +489,7 @@ void main() {
       expect(viewport.height, greaterThan(size.height / 2));
       expect(viewport.bottom, size.height);
       expect(navigation.top, lessThan(size.height));
-      expect(
-          tester.widget<Scaffold>(find.byType(Scaffold).first).extendBody,
+      expect(tester.widget<Scaffold>(find.byType(Scaffold).first).extendBody,
           isTrue);
       expect(find.text('Upcoming Payments'), findsOneWidget);
       expect(tester.takeException(), isNull);
@@ -242,8 +510,7 @@ void main() {
         expect(barBounds.top, 0);
         expect(barBounds.width, size.width);
         expect(barBounds.height, 88);
-        expect(
-            tester.getSize(find.byWidget(barWidget.flexibleSpace!)),
+        expect(tester.getSize(find.byWidget(barWidget.flexibleSpace!)),
             barBounds.size);
         expect(barWidget.systemOverlayStyle?.statusBarIconBrightness,
             Brightness.light);
@@ -251,8 +518,7 @@ void main() {
             .decoration as BoxDecoration;
         expect(barDecoration.borderRadius,
             const BorderRadius.vertical(bottom: Radius.circular(28)));
-        expect(
-            find.descendant(of: barFinder, matching: find.text(titleText)),
+        expect(find.descendant(of: barFinder, matching: find.text(titleText)),
             findsOneWidget);
       }
 
@@ -261,6 +527,13 @@ void main() {
       expect(find.text('Accounts'), findsNothing);
       await tester.pumpAndSettle();
       expectCurvedHeader('Future Payments');
+      final due = find.textContaining('Due in ');
+      await _waitFor(tester, due);
+      final paymentSummary =
+          find.ancestor(of: due, matching: find.byType(DecoratedBox)).first;
+      final paymentGap = tester.getTopLeft(paymentSummary).dy -
+          tester.getRect(find.byType(AppBar)).bottom;
+      expect(paymentGap, homeGap);
       await tester.tap(find.text('Reports').last);
       await _waitFor(tester, find.text('Average daily spending'));
       await tester.pumpAndSettle();
@@ -294,9 +567,12 @@ void main() {
     for (final palette in AppPalette.values) {
       for (final brightness in Brightness.values) {
         final scheme = palette.scheme(brightness);
+        final surface =
+            palette.source == null ? null : scheme.surfaceContainerLow;
         for (var count = 1; count <= categories.length; count++) {
           final slice = categories.take(count).toList();
-          final resolved = resolveCategoryColors(scheme, slice);
+          final resolved =
+              resolveCategoryColors(scheme, slice, surface: surface);
           expect(resolved.values.toSet(), hasLength(count),
               reason: '${palette.label} ${brightness.name} count=$count');
           for (var i = 1; i < slice.length; i++) {
@@ -307,10 +583,12 @@ void main() {
             );
           }
         }
-        final shades = categoryPalette(brightness);
-        for (var i = 0; i < shades.length - 1; i++) {
+        final shades = categoryPalette(brightness, surface: surface);
+        final checkedCount =
+            surface == null ? shades.length - 1 : shades.length;
+        for (var i = 0; i < checkedCount; i++) {
           expect(
-            contrast(shades[i], scheme.surface),
+            contrast(shades[i], surface ?? scheme.surface),
             greaterThanOrEqualTo(3.0),
             reason: '${palette.label} ${brightness.name} shade $i on surface',
           );
@@ -437,8 +715,7 @@ void main() {
     expect(legendColors, hasLength(3));
     expect(legendColors.toSet(), hasLength(3));
 
-    await tester.scrollUntilVisible(
-        find.text('Supabase-test').last, 120,
+    await tester.scrollUntilVisible(find.text('Supabase-test').last, 120,
         scrollable: dashboardScroll);
     await tester.pumpAndSettle();
 
@@ -464,7 +741,8 @@ void main() {
     expect((firstRow.right - daySpent.right).abs(), lessThan(20));
 
     // Scrolling to the end clears the last transaction above the bottom bar.
-    final scrollView = tester.widget<CustomScrollView>(find.byType(CustomScrollView));
+    final scrollView =
+        tester.widget<CustomScrollView>(find.byType(CustomScrollView));
     final controller = scrollView.controller!;
     controller.jumpTo(controller.position.maxScrollExtent);
     await tester.pumpAndSettle();

@@ -3,25 +3,158 @@ import 'package:flutter/services.dart' show SystemUiOverlayStyle;
 import 'package:intl/intl.dart';
 import 'package:shared_preferences/shared_preferences.dart';
 
+import 'theme_palette.dart';
+
 enum AppPalette {
-  classic('Classic', Colors.teal),
-  oceanBlue('Ocean Blue', Color(0xFF2563EB)),
-  forestGreen('Forest Green', Color(0xFF287044)),
-  lavender('Lavender', Color(0xFF7956C9)),
-  amber('Amber', Color(0xFFC17B08)),
-  rose('Rose', Color(0xFFB94A71));
+  classic('classic', 'Classic', Colors.teal),
+  oceanBlue('oceanBlue', 'Ocean Blue', Color(0xFF2563EB)),
+  forestGreen('forestGreen', 'Forest Green', Color(0xFF287044)),
+  lavender('lavender', 'Lavender', Color(0xFF7956C9)),
+  amber('amber', 'Amber', Color(0xFFC17B08)),
+  rose('rose', 'Rose', Color(0xFFB94A71)),
+  midnightEmerald.custom(
+      'midnightEmerald',
+      'Midnight Emerald',
+      ThemePalette([
+        Color(0xFF071D16),
+        Color(0xFF0E3B2E),
+        Color(0xFF174D38),
+        Color(0xFF2E7D5B),
+        Color(0xFF5EBE97),
+        Color(0xFFD6F7E8),
+      ])),
+  sunsetCoral.custom(
+      'sunsetCoral',
+      'Sunset Coral',
+      ThemePalette([
+        Color(0xFF351016),
+        Color(0xFFA52E36),
+        Color(0xFFE25454),
+        Color(0xFFFF806A),
+        Color(0xFFFFB29D),
+        Color(0xFFFFE5DE),
+      ])),
+  glacierBlue.custom(
+      'glacierBlue',
+      'Glacier Blue',
+      ThemePalette([
+        Color(0xFF0B2A3D),
+        Color(0xFF104E6F),
+        Color(0xFF1E7EA0),
+        Color(0xFF4DB6D6),
+        Color(0xFFA9E4F7),
+        Color(0xFFE6F8FF),
+      ])),
+  royalBlue.custom(
+      'royalBlue',
+      'Royal Blue',
+      ThemePalette([
+        Color(0xFF091747),
+        Color(0xFF0D2C8E),
+        Color(0xFF1746A2),
+        Color(0xFF3B82F6),
+        Color(0xFF7DB2FF),
+        Color(0xFFE6F0FF),
+      ])),
+  antiqueGold.custom(
+      'antiqueGold',
+      'Antique Gold',
+      ThemePalette([
+        Color(0xFF2E1A05),
+        Color(0xFF5C3311),
+        Color(0xFFA66B2E),
+        Color(0xFFD1A450),
+        Color(0xFFF2D7A4),
+        Color(0xFFFFF5E1),
+      ])),
+  dustyRose.custom(
+      'dustyRose',
+      'Dusty Rose',
+      ThemePalette([
+        Color(0xFF381A27),
+        Color(0xFF6E2D40),
+        Color(0xFF98546D),
+        Color(0xFFC27C92),
+        Color(0xFFE7A9BA),
+        Color(0xFFF7E4E9),
+      ])),
+  cyberLime.custom(
+      'cyberLime',
+      'Cyber Lime',
+      ThemePalette([
+        Color(0xFF0B1405),
+        Color(0xFF1F3D0D),
+        Color(0xFF4A7C0E),
+        Color(0xFF8FD728),
+        Color(0xFFC7F45B),
+        Color(0xFFEAFED6),
+      ])),
+  lagoonTeal.custom(
+      'lagoonTeal',
+      'Lagoon Teal',
+      ThemePalette([
+        Color(0xFF062C30),
+        Color(0xFF0B6B6E),
+        Color(0xFF0FA3A8),
+        Color(0xFF2ED4C7),
+        Color(0xFF82ECE4),
+        Color(0xFFD9FAF6),
+      ])),
+  amethyst.custom(
+      'amethyst',
+      'Amethyst',
+      ThemePalette([
+        Color(0xFF24103D),
+        Color(0xFF4B1E7A),
+        Color(0xFF7038A5),
+        Color(0xFFA56DE2),
+        Color(0xFFD6B6F5),
+        Color(0xFFF3E8FF),
+      ])),
+  burntCopper.custom(
+      'burntCopper',
+      'Burnt Copper',
+      ThemePalette([
+        Color(0xFF3B1F0E),
+        Color(0xFF6A2E14),
+        Color(0xFFA14E22),
+        Color(0xFFD2693C),
+        Color(0xFFE8A067),
+        Color(0xFFFCE9D8),
+      ]));
 
-  const AppPalette(this.label, this.seed);
+  const AppPalette(this.id, this.label, this.seed) : source = null;
+  const AppPalette.custom(this.id, this.label, ThemePalette palette)
+      : source = palette,
+        seed = null;
 
+  final String id;
   final String label;
-  final Color seed;
+  final Color? seed;
+  final ThemePalette? source;
 
   static final _schemes = <(AppPalette, Brightness), ColorScheme>{};
+  static final _themes = <(AppPalette, Brightness), ThemeData>{};
 
   ColorScheme scheme(Brightness brightness) => _schemes.putIfAbsent(
         (this, brightness),
-        () => ColorScheme.fromSeed(seedColor: seed, brightness: brightness),
+        () =>
+            source?.scheme(brightness) ??
+            ColorScheme.fromSeed(seedColor: seed!, brightness: brightness),
       );
+
+  List<Color> previewSwatches(Brightness brightness) {
+    final colors = scheme(brightness);
+    return source?.shades ??
+        [
+          colors.onSurface,
+          colors.primary,
+          colors.secondary,
+          colors.tertiary,
+          colors.primaryContainer,
+          colors.surface,
+        ];
+  }
 
   ColorScheme get reportScheme {
     final light = scheme(Brightness.light);
@@ -33,14 +166,40 @@ enum AppPalette {
         : light;
   }
 
-  ThemeData theme(Brightness brightness) => ThemeData(
-        brightness: brightness,
-        colorScheme: scheme(brightness),
-        useMaterial3: true,
-        fontFamily: 'Inter',
-        fontFamilyFallback: const ['sans-serif'],
-        extensions: [FinanceColors.forBrightness(brightness)],
-      );
+  ThemeData theme(Brightness brightness) =>
+      _themes.putIfAbsent((this, brightness), () => _buildTheme(brightness));
+
+  ThemeData _buildTheme(Brightness brightness) {
+    final colors = scheme(brightness);
+    final finance = FinanceColors.forBrightness(brightness);
+    final tokens = source == null ? null : PaletteDesign.fromScheme(colors);
+    return ThemeData(
+      brightness: brightness,
+      colorScheme: colors,
+      useMaterial3: true,
+      fontFamily: 'Inter',
+      fontFamilyFallback: const ['sans-serif'],
+      inputDecorationTheme: tokens != null
+          ? InputDecorationThemeData(
+              filled: true,
+              fillColor: colors.surfaceContainerLowest,
+              border:
+                  OutlineInputBorder(borderRadius: BorderRadius.circular(14)),
+            )
+          : null,
+      appBarTheme: tokens != null
+          ? AppBarThemeData(
+              backgroundColor: colors.surface,
+              foregroundColor: colors.onSurface,
+              systemOverlayStyle: tokens.systemBars,
+            )
+          : null,
+      extensions: [
+        if (tokens != null) finance.onSurfaces(colors) else finance,
+        if (tokens != null) tokens,
+      ],
+    );
+  }
 }
 
 typedef AppAppearance = ({ThemeMode mode, AppPalette palette});
@@ -48,7 +207,7 @@ typedef AppAppearance = ({ThemeMode mode, AppPalette palette});
 const defaultAppearance = (mode: ThemeMode.light, palette: AppPalette.classic);
 
 String modeLabel(ThemeMode mode) => switch (mode) {
-      ThemeMode.system => 'System',
+      ThemeMode.system => 'System Default',
       ThemeMode.light => 'Light',
       ThemeMode.dark => 'Dark',
     };
@@ -150,11 +309,11 @@ class AppearanceController extends ValueNotifier<AppAppearance> {
       final prefs = await SharedPreferences.getInstance();
       return (
         mode: ThemeMode.values.firstWhere(
-          (mode) => mode.name == prefs.getString(_modeKey),
+          (mode) => mode.name == prefs.get(_modeKey),
           orElse: () => defaultAppearance.mode,
         ),
         palette: AppPalette.values.firstWhere(
-          (palette) => palette.name == prefs.getString(_paletteKey),
+          (palette) => palette.id == prefs.get(_paletteKey),
           orElse: () => defaultAppearance.palette,
         ),
       );
@@ -171,7 +330,7 @@ class AppearanceController extends ValueNotifier<AppAppearance> {
 
   Future<void> setPalette(AppPalette palette) {
     value = (mode: value.mode, palette: palette);
-    return _save(_paletteKey, palette.name);
+    return _save(_paletteKey, palette.id);
   }
 
   Future<void> _save(String key, String selection) {
@@ -204,12 +363,35 @@ class FinanceColors extends ThemeExtension<FinanceColors> {
     required this.expense,
     required this.warning,
     required this.onWarning,
+    this.transfer,
   });
 
   final Color income;
   final Color expense;
   final Color warning;
   final Color onWarning;
+  final Color? transfer;
+  Color get success => income;
+  Color get error => expense;
+
+  FinanceColors onSurfaces(ColorScheme scheme) {
+    final darkestTextSurface = scheme.brightness == Brightness.dark
+        ? scheme.surfaceContainerHighest
+        : scheme.surfaceContainerHigh;
+    final readableWarning = ensureContrast(warning, darkestTextSurface);
+    return FinanceColors(
+      income: ensureContrast(income, darkestTextSurface),
+      expense: ensureContrast(expense, darkestTextSurface),
+      warning: readableWarning,
+      onWarning: ensureContrast(onWarning, readableWarning),
+      transfer: ensureContrast(
+        scheme.brightness == Brightness.dark
+            ? const Color(0xFFD2D9E4)
+            : const Color(0xFF475569),
+        darkestTextSurface,
+      ),
+    );
+  }
 
   static FinanceColors forBrightness(Brightness brightness) =>
       brightness == Brightness.dark
@@ -233,12 +415,17 @@ class FinanceColors extends ThemeExtension<FinanceColors> {
 
   @override
   FinanceColors copyWith(
-          {Color? income, Color? expense, Color? warning, Color? onWarning}) =>
+          {Color? income,
+          Color? expense,
+          Color? warning,
+          Color? onWarning,
+          Color? transfer}) =>
       FinanceColors(
         income: income ?? this.income,
         expense: expense ?? this.expense,
         warning: warning ?? this.warning,
         onWarning: onWarning ?? this.onWarning,
+        transfer: transfer ?? this.transfer,
       );
 
   @override
@@ -249,6 +436,80 @@ class FinanceColors extends ThemeExtension<FinanceColors> {
       expense: Color.lerp(expense, other.expense, t)!,
       warning: Color.lerp(warning, other.warning, t)!,
       onWarning: Color.lerp(onWarning, other.onWarning, t)!,
+      transfer: Color.lerp(transfer, other.transfer, t),
+    );
+  }
+}
+
+class PaletteDesign extends ThemeExtension<PaletteDesign> {
+  const PaletteDesign({
+    required this.header,
+    required this.onHeader,
+    required this.chartAccent,
+    required this.systemBars,
+  });
+
+  factory PaletteDesign.fromScheme(ColorScheme scheme) {
+    final dark = scheme.brightness == Brightness.dark;
+    final foreground = dark ? scheme.onSurface : Colors.white;
+    return PaletteDesign(
+      header: LinearGradient(
+        begin: Alignment.topLeft,
+        end: Alignment.bottomRight,
+        colors: [
+          dark
+              ? scheme.surfaceContainerLow
+              : ensureContrast(scheme.primary, foreground, minimum: 5.7),
+          dark
+              ? scheme.surfaceContainerHigh
+              : ensureContrast(scheme.tertiary, foreground, minimum: 5.7),
+        ],
+      ),
+      onHeader: foreground,
+      chartAccent: ensureContrast(
+        scheme.tertiary,
+        scheme.surfaceContainerLow,
+        minimum: 3,
+      ),
+      systemBars: SystemUiOverlayStyle(
+        statusBarColor: Colors.transparent,
+        statusBarIconBrightness: dark ? Brightness.light : Brightness.dark,
+        statusBarBrightness: scheme.brightness,
+        systemNavigationBarColor: scheme.surface,
+        systemNavigationBarDividerColor: Colors.transparent,
+        systemNavigationBarIconBrightness:
+            dark ? Brightness.light : Brightness.dark,
+      ),
+    );
+  }
+
+  final LinearGradient header;
+  final Color onHeader;
+  final Color chartAccent;
+  final SystemUiOverlayStyle systemBars;
+
+  @override
+  PaletteDesign copyWith({
+    LinearGradient? header,
+    Color? onHeader,
+    Color? chartAccent,
+    SystemUiOverlayStyle? systemBars,
+  }) =>
+      PaletteDesign(
+        header: header ?? this.header,
+        onHeader: onHeader ?? this.onHeader,
+        chartAccent: chartAccent ?? this.chartAccent,
+        systemBars: systemBars ?? this.systemBars,
+      );
+
+  @override
+  PaletteDesign lerp(covariant PaletteDesign? other, double t) {
+    if (other == null) return this;
+    return PaletteDesign(
+      header: LinearGradient.lerp(header, other.header, t)!,
+      onHeader: Color.lerp(onHeader, other.onHeader, t)!,
+      chartAccent: Color.lerp(chartAccent, other.chartAccent, t)!,
+      systemBars: t < .5 ? systemBars : other.systemBars,
     );
   }
 }
@@ -314,6 +575,7 @@ class CurvedGradientAppBar extends StatelessWidget
   final double? titleSpacing;
 
   static const toolbarHeight = 64.0;
+  static const contentTopSpacing = 10.0;
   static const _corners = BorderRadius.vertical(bottom: Radius.circular(28));
   static const _foreground = Colors.white;
   static const _controlTint = Color(0x1FFFFFFF);
@@ -335,7 +597,10 @@ class CurvedGradientAppBar extends StatelessWidget
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final design = theme.extension<PaletteDesign>();
+    final foreground = design?.onHeader ?? _foreground;
     final bodyTitle = titleWidget ??
         Row(children: [
           if (!automaticallyImplyLeading && icon != null) ...[
@@ -343,7 +608,7 @@ class CurvedGradientAppBar extends StatelessWidget
             CircleAvatar(
               radius: 16,
               backgroundColor: _controlTint,
-              child: Icon(icon, size: 19, color: _foreground),
+              child: Icon(icon, size: 19, color: foreground),
             ),
             const SizedBox(width: 10),
           ],
@@ -362,11 +627,11 @@ class CurvedGradientAppBar extends StatelessWidget
       titleSpacing: titleSpacing ?? (automaticallyImplyLeading ? 4 : 0),
       centerTitle: false,
       backgroundColor: Colors.transparent,
-      foregroundColor: _foreground,
-      iconTheme: const IconThemeData(color: _foreground),
-      actionsIconTheme: const IconThemeData(color: _foreground),
-      titleTextStyle: const TextStyle(
-        color: _foreground,
+      foregroundColor: foreground,
+      iconTheme: IconThemeData(color: foreground),
+      actionsIconTheme: IconThemeData(color: foreground),
+      titleTextStyle: TextStyle(
+        color: foreground,
         fontSize: 18,
         fontWeight: FontWeight.w700,
       ),
@@ -375,26 +640,34 @@ class CurvedGradientAppBar extends StatelessWidget
       scrolledUnderElevation: 0,
       shape: const RoundedRectangleBorder(borderRadius: _corners),
       clipBehavior: Clip.antiAlias,
-      systemOverlayStyle: const SystemUiOverlayStyle(
-        statusBarColor: Colors.transparent,
-        statusBarIconBrightness: Brightness.light,
-        statusBarBrightness: Brightness.dark,
-      ),
+      systemOverlayStyle: design?.systemBars.copyWith(
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+          ) ??
+          const SystemUiOverlayStyle(
+            statusBarColor: Colors.transparent,
+            statusBarIconBrightness: Brightness.light,
+            statusBarBrightness: Brightness.dark,
+          ),
       flexibleSpace: DecoratedBox(
         decoration: BoxDecoration(
           borderRadius: _corners,
-          border: Border.all(color: scheme.primary.withValues(alpha: .55)),
-          gradient: LinearGradient(
-            begin: Alignment.topLeft,
-            end: Alignment.bottomRight,
-            colors: [
-              readableStop(scheme.primary),
-              readableStop(Color.alphaBlend(
-                scheme.tertiary.withValues(alpha: .55),
-                scheme.primary,
-              )),
-            ],
-          ),
+          border: Border.all(
+              color: design == null
+                  ? scheme.primary.withValues(alpha: .55)
+                  : scheme.outlineVariant),
+          gradient: design?.header ??
+              LinearGradient(
+                begin: Alignment.topLeft,
+                end: Alignment.bottomRight,
+                colors: [
+                  readableStop(scheme.primary),
+                  readableStop(Color.alphaBlend(
+                    scheme.tertiary.withValues(alpha: .55),
+                    scheme.primary,
+                  )),
+                ],
+              ),
         ),
         child: const SizedBox.expand(),
       ),

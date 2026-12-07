@@ -59,6 +59,10 @@ open class SpendDisplayWidgetProvider : HomeWidgetProvider() {
         val receivedText = formatCompactInr(widgetData.getString("received", "₹0") ?: "₹0")
 
         val views = RemoteViews(context.packageName, layoutId).apply {
+            val theme = WidgetAppearance(widgetData)
+            theme.background(this, R.id.display_widget_root)
+            theme.spent(this, R.id.display_spent, context.getColor(R.color.display_red))
+            theme.received(this, R.id.display_received, context.getColor(R.color.display_green))
             setTextViewText(R.id.display_spent, spentText)
             setTextViewText(R.id.display_received, receivedText)
             setTextViewTextSize(

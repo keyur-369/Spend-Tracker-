@@ -60,6 +60,9 @@ open class SpendOnlyWidgetProvider : HomeWidgetProvider() {
         }
 
         val views = RemoteViews(context.packageName, widgetLayout).apply {
+            val theme = WidgetAppearance(widgetData)
+            theme.background(this, R.id.single_widget_root)
+            theme.spent(this, R.id.single_amount, context.getColor(R.color.display_red))
             setTextViewText(R.id.single_amount, text)
             setTextViewTextSize(R.id.single_amount, TypedValue.COMPLEX_UNIT_SP, sizeSp)
             setOnClickPendingIntent(

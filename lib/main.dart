@@ -1,14 +1,18 @@
+import 'dart:async';
+
 import 'package:firebase_app_check/firebase_app_check.dart';
 import 'package:firebase_auth/firebase_auth.dart';
 import 'package:firebase_core/firebase_core.dart';
 import 'package:flutter/foundation.dart';
 import 'package:flutter/material.dart';
+import 'package:flutter/services.dart';
 
 import 'app_lock_service.dart';
 import 'app_theme.dart';
 import 'db.dart';
 import 'lock_screen.dart';
 import 'splash_screen.dart';
+import 'widget_sync.dart';
 
 Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
@@ -41,11 +45,24 @@ class _MyAppState extends State<MyApp> {
   late final _appearance =
       AppearanceController(widget.appearance, widget.sizes);
   late Future<void> _startup;
+  AppAppearance? _widgetAppearance;
+  Future<void> _widgetThemeUpdate = Future.value();
 
   @override
   void initState() {
     super.initState();
+    _appearance.addListener(_updateWidgetTheme);
+    _updateWidgetTheme();
     _startup = _initialize();
+  }
+
+  void _updateWidgetTheme() {
+    final appearance = _appearance.value;
+    if (appearance == _widgetAppearance) return;
+    _widgetAppearance = appearance;
+    _widgetThemeUpdate =
+        _widgetThemeUpdate.then((_) => updateHomeWidgetAppearance(appearance));
+    unawaited(_widgetThemeUpdate);
   }
 
   @override
@@ -109,12 +126,17 @@ class _MyAppState extends State<MyApp> {
           builder: (context, child) {
             final media = MediaQuery.of(context);
             final content = child ?? const SizedBox.shrink();
-            return MediaQuery(
+            final scaled = MediaQuery(
               data: media.copyWith(
                   textScaler: AppTextScaler(media.textScaler, fontFactor)),
               child: ready
                   ? _AppLockGate(navigatorKey: _navigatorKey, child: content)
                   : content,
+            );
+            final design = Theme.of(context).extension<PaletteDesign>();
+            return AnnotatedRegion<SystemUiOverlayStyle>(
+              value: design?.systemBars ?? const SystemUiOverlayStyle(),
+              child: scaled,
             );
           },
           home: ready

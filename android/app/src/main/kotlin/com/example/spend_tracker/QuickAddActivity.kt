@@ -6,6 +6,7 @@ import android.content.ComponentName
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.content.res.ColorStateList
 import android.database.sqlite.SQLiteDatabase
 import android.os.Bundle
 import android.view.inputmethod.EditorInfo
@@ -14,6 +15,7 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
 import androidx.core.content.ContextCompat
+import es.antonborri.home_widget.HomeWidgetPlugin
 import java.text.NumberFormat
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -29,6 +31,7 @@ class QuickAddActivity : Activity() {
     private lateinit var btnOnline: TextView
     private lateinit var amountInput: EditText
     private lateinit var remarkInput: EditText
+    private val palette by lazy { WidgetAppearance(HomeWidgetPlugin.getData(this)).current(this) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -42,6 +45,22 @@ class QuickAddActivity : Activity() {
         btnOnline = findViewById(R.id.qa_btn_online)
         amountInput = findViewById(R.id.qa_amount)
         remarkInput = findViewById(R.id.qa_remark)
+        palette?.let { colors ->
+            findViewById<LinearLayout>(R.id.qa_panel).backgroundTintList =
+                ColorStateList.valueOf(colors.surface)
+            for (id in intArrayOf(R.id.qa_title, R.id.qa_cancel)) {
+                findViewById<TextView>(id).setTextColor(colors.text)
+            }
+            for (input in listOf(amountInput, remarkInput)) {
+                input.backgroundTintList = ColorStateList.valueOf(colors.control)
+                input.setTextColor(colors.text)
+                input.setHintTextColor(colors.text)
+            }
+            findViewById<TextView>(R.id.qa_save).apply {
+                backgroundTintList = ColorStateList.valueOf(colors.primary)
+                setTextColor(colors.onPrimary)
+            }
+        }
 
         btnSpent.setOnClickListener {
             txnType = "debit"
@@ -66,8 +85,9 @@ class QuickAddActivity : Activity() {
             val chip = TextView(this).apply {
                 text = label
                 textSize = 12f
-                setTextColor(ContextCompat.getColor(context, R.color.widget_accent))
+                setTextColor(palette?.text ?: ContextCompat.getColor(context, R.color.widget_accent))
                 setBackgroundResource(R.drawable.widget_button_secondary)
+                palette?.let { backgroundTintList = ColorStateList.valueOf(it.control) }
                 setPadding(28, 14, 28, 14)
                 val lp = LinearLayout.LayoutParams(
                     LinearLayout.LayoutParams.WRAP_CONTENT,
@@ -100,6 +120,20 @@ class QuickAddActivity : Activity() {
     }
 
     private fun refreshToggles() {
+        palette?.let { colors ->
+            fun style(button: TextView, selected: Boolean, foreground: Int = colors.text) {
+                button.isSelected = selected
+                button.backgroundTintList = ColorStateList.valueOf(
+                    if (selected) colors.primary else colors.control
+                )
+                button.setTextColor(if (selected) colors.onPrimary else foreground)
+            }
+            style(btnSpent, txnType == "debit", colors.expense)
+            style(btnReceived, txnType == "credit", colors.income)
+            style(btnCash, payMode == "cash")
+            style(btnOnline, payMode == "online")
+            return
+        }
         val activeText = ContextCompat.getColor(this, R.color.widget_on_accent)
         val inactiveText = ContextCompat.getColor(this, R.color.widget_accent)
 

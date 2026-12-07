@@ -5,6 +5,8 @@ import 'package:home_widget/home_widget.dart';
 import 'package:intl/intl.dart';
 import 'package:quick_actions/quick_actions.dart';
 
+import 'about_screen.dart';
+import 'account_name_button.dart';
 import 'accounts.dart';
 import 'accounts_screen.dart';
 import 'app_lock_service.dart';
@@ -23,8 +25,8 @@ import 'pdf_importer.dart';
 import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'sms_parser.dart';
-import 'sync.dart';
 import 'supabase_backup.dart';
+import 'transaction_editor.dart';
 import 'widget_sync.dart';
 
 const _quick = ['tea', 'food', 'petrol', 'grocery', 'recharge', 'mom', 'dad'];
@@ -56,7 +58,7 @@ IconData _remarkIcon(String remark) {
   }
 }
 
-enum _AccountAction { monthReport, settings, signOut, skipGuide }
+enum _AccountAction { monthReport, settings, signOut }
 
 class HomeScreen extends StatefulWidget {
   const HomeScreen({super.key, this.futurePaymentsOwner});
@@ -79,7 +81,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
   bool _searchOpen = false;
   bool _hideSummary = false;
   bool _loadFailed = false;
-  bool _inboxAvailable = false;
   int _loadRequest = 0;
   int _tab = 0;
   int _version = 0;
@@ -124,9 +125,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       _shortcutsReady = true;
       unawaited(_maybeShowGuide());
     }));
-    isLiteFlavor().then((lite) {
-      if (mounted) setState(() => _inboxAvailable = !lite);
-    }).catchError((Object _) {});
   }
 
   void _reloadRestoredData() {
@@ -277,7 +275,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         anchors: _guideAnchors,
       );
       if (outcome == HomeGuideOutcome.completed) {
-        outcome = await _guideAccountAndSettings(owner);
+        outcome = await _guideSettings(owner);
       }
       if (outcome != null && mounted && FirebaseSession.uid == owner) {
         await HomeGuideProgress.markSeen(owner);
@@ -289,16 +287,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     }
   }
 
-  Future<HomeGuideOutcome?> _guideAccountAndSettings(String owner) async {
+  Future<HomeGuideOutcome?> _guideSettings(String owner) async {
     if (!_canOpenGuide || FirebaseSession.uid != owner) return null;
-    final action = await _openAccountMenu(guiding: true);
-    if (action == _AccountAction.skipGuide) return HomeGuideOutcome.skipped;
-    if (action != _AccountAction.settings ||
-        !mounted ||
-        !_canOpenGuide ||
-        FirebaseSession.uid != owner) {
-      return null;
-    }
     return Navigator.of(context).push<HomeGuideOutcome>(
       MaterialPageRoute(
         builder: (_) => SettingsScreen(selectedMonth: _month, guided: true),
@@ -750,243 +740,57 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       {String initialType = 'debit', String? account, Rec? existing}) async {
     if (_addDialogOpen) return;
     _addDialogOpen = true;
-    final amt = TextEditingController(text: existing?['amount']?.toString());
-    final rem = TextEditingController(text: existing?['remark']?.toString());
-    var type = existing?['type'] as String? ?? initialType;
-    final oldParty = existing?['party'] as String?;
-    final imported =
-        oldParty != null && oldParty != 'cash' && oldParty != 'online';
-    var paymentType =
-        oldParty == null || oldParty == 'cash' ? 'cash' : 'online';
-    final today = DateUtils.dateOnly(DateTime.now());
-    final originalDate = existing == null
-        ? null
-        : DateTime.fromMillisecondsSinceEpoch(existing['date'] as int);
-    var entryDate = DateUtils.dateOnly(originalDate ?? today);
-    var accountId = existing?['finance_account_id'] as String? ?? account;
-    final choices =
-        _accounts.where((a) => !a.archived || a.id == accountId).toList();
-    if (!choices.any((a) => a.id == accountId)) accountId = null;
-    String? inlineError;
-    final ok = await showDialog<Object>(
-      context: context,
-      builder: (ctx) => StatefulBuilder(
-        builder: (ctx, setS) => AlertDialog(
-          scrollable: true,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-          title:
-              Text(existing == null ? 'Add transaction' : 'Edit transaction'),
-          content: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              SegmentedButton<String>(
-                segments: const [
-                  ButtonSegment(
-                      value: 'debit',
-                      label: Text('Spent'),
-                      icon: Icon(Icons.arrow_upward, size: 16)),
-                  ButtonSegment(
-                      value: 'credit',
-                      label: Text('Received'),
-                      icon: Icon(Icons.arrow_downward, size: 16)),
-                ],
-                selected: {type},
-                onSelectionChanged: (s) => setS(() => type = s.first),
-              ),
-              const SizedBox(height: 16),
-              TextField(
-                controller: amt,
-                keyboardType:
-                    const TextInputType.numberWithOptions(decimal: true),
-                onChanged: (_) {
-                  if (inlineError != null) setS(() => inlineError = null);
-                },
-                decoration: InputDecoration(
-                  labelText: 'Amount',
-                  prefixText: '₹ ',
-                  filled: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              TextField(
-                controller: rem,
-                onChanged: (_) {
-                  if (inlineError != null) setS(() => inlineError = null);
-                },
-                decoration: InputDecoration(
-                  labelText: 'Remark (tea, cash from mom...)',
-                  filled: true,
-                  border: OutlineInputBorder(
-                    borderRadius: BorderRadius.circular(14),
-                    borderSide: BorderSide.none,
-                  ),
-                ),
-              ),
-              const SizedBox(height: 12),
-              ListTile(
-                contentPadding: EdgeInsets.zero,
-                title: const Text('Date'),
-                subtitle: Text(DateUtils.isSameDay(entryDate, today)
-                    ? 'Today'
-                    : DateFormat.yMMMd().format(entryDate)),
-                trailing: const Icon(Icons.calendar_today_outlined),
-                onTap: () async {
-                  FocusScope.of(ctx).unfocus();
-                  final picked = await showDatePicker(
-                    context: ctx,
-                    initialDate: entryDate,
-                    firstDate: DateTime(1900),
-                    lastDate: entryDate.isAfter(today) ? entryDate : today,
-                    helpText: 'Entry date',
-                  );
-                  if (picked != null && ctx.mounted) {
-                    setS(() => entryDate = picked);
-                  }
-                },
-              ),
-              const SizedBox(height: 12),
-              Column(
-                crossAxisAlignment: CrossAxisAlignment.stretch,
-                children: [
-                  Text(
-                    'Payment type',
-                    style: Theme.of(ctx).textTheme.bodySmall,
-                  ),
-                  const SizedBox(height: 4),
-                  SegmentedButton<String>(
-                    expandedInsets: EdgeInsets.zero,
-                    showSelectedIcon: false,
-                    segments: const [
-                      ButtonSegment(
-                        value: 'cash',
-                        label: Text('Cash'),
-                        icon: Icon(Icons.payments_outlined, size: 16),
-                      ),
-                      ButtonSegment(
-                        value: 'online',
-                        label: Text('Online'),
-                        icon: Icon(Icons.qr_code_rounded, size: 16),
-                      ),
-                    ],
-                    selected: {paymentType},
-                    onSelectionChanged: (selection) {
-                      FocusScope.of(ctx).unfocus();
-                      setS(() => paymentType = selection.single);
-                    },
-                  ),
-                ],
-              ),
-              if (choices.isNotEmpty) ...[
-                const SizedBox(height: 12),
-                DropdownButtonFormField<String>(
-                  initialValue: accountId,
-                  isExpanded: true,
-                  decoration:
-                      const InputDecoration(labelText: 'Account (optional)'),
-                  items: [
-                    const DropdownMenuItem(
-                        value: null, child: Text('No account')),
-                    for (final a in choices)
-                      DropdownMenuItem(
-                          value: a.id,
-                          child: Text(a.name, overflow: TextOverflow.ellipsis)),
-                  ],
-                  onChanged: (value) => setS(() => accountId = value),
-                ),
-              ],
-              if (inlineError != null) ...[
-                const SizedBox(height: 10),
-                Text(
-                  inlineError!,
-                  style: TextStyle(
-                    color: Theme.of(ctx).colorScheme.error,
-                    fontSize: 12.5,
-                  ),
-                ),
-              ],
-            ],
-          ),
-          actions: [
-            if (existing != null &&
-                _accounts.where((a) => !a.archived).length >= 2)
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, 'transfer'),
-                  child: const Text('Record as transfer')),
-            if (imported)
-              TextButton(
-                  onPressed: () => Navigator.pop(ctx, 'tag'),
-                  child: const Text('Tag payee')),
-            TextButton(
-                onPressed: () => Navigator.pop(ctx, false),
-                child: const Text('Cancel')),
-            FilledButton(
-                onPressed: () {
-                  final a = double.tryParse(amt.text.trim());
-                  if (a == null || !a.isFinite || a <= 0) {
-                    setS(() => inlineError = AppMessages.enterValidAmount);
-                    return;
-                  }
-                  if (existing == null && rem.text.trim().isEmpty) {
-                    setS(() => inlineError = AppMessages.enterRemark);
-                    return;
-                  }
-                  Navigator.pop(ctx, true);
-                },
-                child: Text(existing == null ? 'Add' : 'Save')),
-          ],
-        ),
-      ),
-    );
-    final a = double.tryParse(amt.text.trim());
-    final remark = rem.text;
-    // The dialog keeps its field state through the closing transition.
-    unawaited(Future<void>.delayed(const Duration(milliseconds: 350), () {
-      amt.dispose();
-      rem.dispose();
-    }));
-    _addDialogOpen = false;
-    if (ok == 'transfer' && mounted) {
+    final TransactionEditorResult? result;
+    try {
+      result = await TransactionEditor.show(
+        context,
+        accounts: _accounts,
+        initialType: initialType,
+        initialAccountId: account,
+        existing: existing,
+      );
+    } finally {
+      _addDialogOpen = false;
+    }
+    if (!mounted) return;
+    if (result == TransactionEditorAction.transfer) {
       if (await showTransferEditor(context, _accounts, existing: existing) &&
           mounted) {
         await _load();
       }
       return;
     }
-    if (ok == 'tag' && imported && mounted) {
+    final oldParty = existing?['party'] as String?;
+    final imported =
+        oldParty != null && oldParty != 'cash' && oldParty != 'online';
+    if (result == TransactionEditorAction.tagPayee && imported) {
       await _tag(oldParty, initial: existing?['remark'] as String?);
       return;
     }
-    if (ok != true || a == null || !mounted) return;
-    final date = DateUtils.isSameDay(entryDate, originalDate)
-        ? originalDate
-        : DateUtils.isSameDay(entryDate, today)
-            ? DateTime.now()
-            : entryDate;
+    if (result is! TransactionDraft) return;
+    final date = result.date;
     try {
       if (existing == null) {
-        await DB.addManual(a, type, remark,
-            party: paymentType, date: date, financeAccountId: accountId);
+        await DB.addManual(result.amount, result.type, result.remark,
+            party: result.paymentType,
+            date: date,
+            financeAccountId: result.accountId);
       } else {
         await DB.editTransaction(existing['ref'] as String,
-            amount: a,
-            type: type,
-            remark: remark,
-            party: imported ? oldParty : paymentType,
-            date: date!,
-            financeAccountId: accountId);
+            amount: result.amount,
+            type: result.type,
+            remark: result.remark,
+            party: imported ? oldParty : result.paymentType,
+            date: date,
+            financeAccountId: result.accountId);
       }
     } catch (_) {
       _showSnack('Could not save the transaction');
       return;
     }
     if (!mounted) return;
-    if (_month.year != entryDate.year || _month.month != entryDate.month) {
-      setState(() => _month = DateTime(entryDate.year, entryDate.month));
+    if (_month.year != date.year || _month.month != date.month) {
+      setState(() => _month = DateTime(date.year, date.month));
     }
     await _load();
   }
@@ -1055,7 +859,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
 
   // ---------- build ----------
 
-  Future<_AccountAction?> _openAccountMenu({bool guiding = false}) {
+  Future<_AccountAction?> _openAccountMenu() {
     final user = FirebaseSession.currentUser;
     final name = user?.displayName?.trim();
     final contacts = [
@@ -1067,9 +871,7 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       context: context,
       useSafeArea: true,
       isScrollControlled: true,
-      showDragHandle: !guiding,
-      isDismissible: !guiding,
-      enableDrag: !guiding,
+      showDragHandle: true,
       builder: (sheetContext) {
         final theme = Theme.of(sheetContext);
         final scheme = theme.colorScheme;
@@ -1095,46 +897,15 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                   ),
                 ),
                 const Divider(height: 1),
-                if (guiding) ...[
-                  Padding(
-                    padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-                    child: ClipRRect(
-                      borderRadius: BorderRadius.circular(20),
-                      child: TourBanner(
-                        title: 'Account menu guide',
-                        icon: Icons.person_outline_rounded,
-                        onSkip: () => Navigator.pop(
-                          sheetContext,
-                          _AccountAction.skipGuide,
-                        ),
-                      ),
-                    ),
-                  ),
-                  const SizedBox(height: 4),
-                ],
                 ListTile(
                   leading: const Icon(Icons.summarize_outlined),
                   title: const Text('Month report'),
-                  subtitle: guiding
-                      ? const Text(
-                          'View, share, save, or print your monthly PDF.',
-                        )
-                      : null,
-                  onTap: guiding
-                      ? null
-                      : () => Navigator.pop(
-                            sheetContext,
-                            _AccountAction.monthReport,
-                          ),
+                  onTap: () =>
+                      Navigator.pop(sheetContext, _AccountAction.monthReport),
                 ),
                 ListTile(
                   leading: const Icon(Icons.settings_outlined),
                   title: const Text('Settings'),
-                  subtitle: guiding
-                      ? const Text(
-                          'Manage privacy, backups, and reports.',
-                        )
-                      : null,
                   onTap: () => Navigator.pop(
                     sheetContext,
                     _AccountAction.settings,
@@ -1146,30 +917,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     'Sign out',
                     style: TextStyle(color: scheme.error),
                   ),
-                  subtitle: guiding
-                      ? const Text('Sign out of your account on this phone.')
-                      : null,
-                  onTap: guiding
-                      ? null
-                      : () => Navigator.pop(
-                            sheetContext,
-                            _AccountAction.signOut,
-                          ),
+                  onTap: () =>
+                      Navigator.pop(sheetContext, _AccountAction.signOut),
                 ),
-                if (guiding)
-                  Align(
-                    alignment: AlignmentDirectional.centerEnd,
-                    child: Padding(
-                      padding: const EdgeInsets.fromLTRB(16, 8, 16, 8),
-                      child: FilledButton(
-                        onPressed: () => Navigator.pop(
-                          sheetContext,
-                          _AccountAction.settings,
-                        ),
-                        child: const Text('Open Settings'),
-                      ),
-                    ),
-                  ),
               ],
             ),
           ),
@@ -1189,8 +939,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
         setState(() => _tab = 3);
       case _AccountAction.signOut:
         await _signOut();
-      case _AccountAction.skipGuide:
-        break;
     }
   }
 
@@ -1269,8 +1017,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
                     (
                       Icons.info_outline,
                       'About Spend Tracker',
-                      () => showAboutDialog(
-                          context: context, applicationName: 'Spend Tracker')
+                      () => Navigator.of(context).push<void>(MaterialPageRoute(
+                            builder: (_) => const AboutScreen(),
+                          ))
                     ),
                     (Icons.logout, 'Log out', _signOut),
                   ]),
@@ -1322,16 +1071,9 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           child: Padding(
             padding: const EdgeInsets.symmetric(horizontal: 4),
             child: Row(children: [
-              action(IconButton(
+              action(AccountNameButton(
                 key: _guideAnchors[HomeGuideTarget.account],
-                tooltip: 'Account',
-                onPressed: _showAccountMenu,
-                icon: const CircleAvatar(
-                  radius: 16,
-                  backgroundColor: controlTint,
-                  child:
-                      Icon(Icons.person_outline, size: 22, color: foreground),
-                ),
+                name: FirebaseSession.currentUser?.displayName,
               )),
               Expanded(
                 child: Material(
@@ -1417,12 +1159,11 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
     );
   }
 
-  Map<int, String> get _dataItems => {
-        0: 'Import bank statement PDF',
-        1: 'Paste bank SMS',
-        if (_inboxAvailable) 2: 'Import SMS from inbox',
-        3: 'Export month report as PDF',
-      };
+  static const _dataItems = {
+    0: 'Import bank statement PDF',
+    1: 'Paste bank SMS',
+    2: 'Export month report as PDF',
+  };
 
   Future<void> _showDataMenu() async {
     final choice = await showModalBottomSheet<int>(
@@ -1462,17 +1203,6 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       case 1:
         await _pasteSms();
       case 2:
-        try {
-          if (!await syncSms()) {
-            _showSnack('SMS permission was denied');
-            return;
-          }
-          await _load();
-          _showSnack('SMS import finished');
-        } catch (_) {
-          _showSnack('Could not import messages');
-        }
-      case 3:
         await _openMonthReport(_month);
     }
   }
@@ -1570,7 +1300,10 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
       for (final item in spendingCategories(_all)) ...item.categories,
       for (final item in spendingCategories(_rangeRows)) ...item.categories,
     };
-    final categoryColors = resolveCategoryColors(scheme, categoryNames);
+    final categoryColors = resolveCategoryColors(scheme, categoryNames,
+        surface: theme.extension<PaletteDesign>() == null
+            ? null
+            : scheme.surfaceContainerLow);
     final query = _query.trim().toLowerCase();
     final groups = <DateTime, ({List<Rec> rows, double spent})>{};
     for (final row in _rangeRows) {
@@ -1616,7 +1349,8 @@ class _HomeScreenState extends State<HomeScreen> with WidgetsBindingObserver {
           physics: const AlwaysScrollableScrollPhysics(),
           slivers: [
             SliverPadding(
-                padding: const EdgeInsets.fromLTRB(12, 3, 12, 10),
+                padding: const EdgeInsets.fromLTRB(
+                    12, CurvedGradientAppBar.contentTopSpacing, 12, 10),
                 sliver: SliverList.list(children: [
                   MonthlySummaryCard(
                       spent: _spentTotal,
@@ -2280,8 +2014,9 @@ class _BankDetailScreenState extends State<_BankDetailScreen> {
     final isSelf = type == 'self';
     final debit = type == 'debit';
     final finance = FinanceColors.of(context);
-    final color =
-        isSelf ? scheme.primary : (debit ? finance.expense : finance.income);
+    final color = isSelf
+        ? (finance.transfer ?? scheme.primary)
+        : (debit ? finance.expense : finance.income);
     final remark = t['remark'] as String?;
     final date = DateTime.fromMillisecondsSinceEpoch(t['date'] as int);
     final dateLabel = (date.hour == 0 && date.minute == 0)

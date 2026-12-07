@@ -17,15 +17,6 @@ class MainActivity : FlutterFragmentActivity() {
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
             registerConnectivity(flutterEngine)
         }
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "spend_tracker/flavor")
-            .setMethodCallHandler { call, result ->
-                if (call.method == "getFlavor") {
-                    result.success("")
-                } else {
-                    result.notImplemented()
-                }
-            }
-
         MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "spend_tracker/security")
             .setMethodCallHandler { call, result ->
                 if (call.method == "setSecureFlag") {

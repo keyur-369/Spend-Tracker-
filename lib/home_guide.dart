@@ -39,7 +39,7 @@ Future<HomeGuideOutcome?> showHomeGuide(
       context,
       steps: _dashboardSteps(name),
       anchors: anchors,
-      finalLabel: 'Open Account',
+      finalLabel: 'Open Settings',
       welcome: true,
     );
 
@@ -129,9 +129,9 @@ List<_GuideStep> _dashboardSteps(String? name) => [
         target: HomeGuideTarget.payments,
       ),
       (
-        title: 'Manage your account',
+        title: 'Check who’s signed in',
         description:
-            'Open Account to see what each option does. Then we’ll take a closer look at Settings.',
+            'Tap the account icon to see your name. Use Settings in the bottom bar to manage your profile and preferences.',
         icon: Icons.person_outline,
         target: HomeGuideTarget.account,
       ),

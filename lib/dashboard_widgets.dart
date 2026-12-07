@@ -6,6 +6,7 @@ import 'package:intl/intl.dart';
 import 'accounts.dart';
 import 'app_theme.dart';
 import 'db.dart';
+import 'theme_palette.dart';
 
 String dashboardMoney(num amount) => CurrencyDisplay.format(amount);
 
@@ -76,13 +77,25 @@ const _darkCategoryColors = [
   Color(0xFFFEE2E2), // Pale soft red
 ];
 
-List<Color> categoryPalette(Brightness brightness) =>
-    brightness == Brightness.dark ? _darkCategoryColors : _lightCategoryColors;
+List<Color> categoryPalette(Brightness brightness, {Color? surface}) {
+  final dark = brightness == Brightness.dark;
+  final palette = dark ? _darkCategoryColors : _lightCategoryColors;
+  if (surface == null) return palette;
 
-Color otherCategoryColor(ColorScheme scheme) =>
-    scheme.brightness == Brightness.dark
-        ? const Color(0xFFFEE2E2)
-        : const Color(0xFFEDA6A6);
+  // Apply the same blend to the full ramp so spending ranks stay distinct.
+  final worst = dark ? palette.first : palette.last;
+  final endpoint = dark ? Colors.white : Colors.black;
+  final amount = contrastBlendAmount(worst, surface, endpoint, 3);
+  if (amount == 0) return palette;
+  return [for (final shade in palette) Color.lerp(shade, endpoint, amount)!];
+}
+
+Color otherCategoryColor(ColorScheme scheme, {Color? surface}) =>
+    surface != null
+        ? categoryPalette(scheme.brightness, surface: surface).last
+        : scheme.brightness == Brightness.dark
+            ? const Color(0xFFFEE2E2)
+            : const Color(0xFFEDA6A6);
 
 Color categoryColor(ColorScheme scheme, String category) {
   if (category.isEmpty) return scheme.outline;
@@ -99,8 +112,9 @@ Color categoryColor(ColorScheme scheme, String category) {
 /// Assigns red shades to [categories] ordered from highest spend (darkest)
 /// to lowest spend (lightest).
 Map<String, Color> resolveCategoryColors(
-    ColorScheme scheme, Iterable<String> categories) {
-  final palette = categoryPalette(scheme.brightness);
+    ColorScheme scheme, Iterable<String> categories,
+    {Color? surface}) {
+  final palette = categoryPalette(scheme.brightness, surface: surface);
   final ordered = <String>[];
   final seen = <String>{};
   for (final raw in categories) {
@@ -152,9 +166,11 @@ class DashboardPanel extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final scheme = Theme.of(context).colorScheme;
+    final theme = Theme.of(context);
+    final scheme = theme.colorScheme;
+    final custom = theme.extension<PaletteDesign>() != null;
     return Material(
-      color: scheme.surface,
+      color: custom ? scheme.surfaceContainerLow : scheme.surface,
       elevation: 1,
       shadowColor: scheme.shadow.withValues(alpha: .25),
       shape: RoundedRectangleBorder(
@@ -196,6 +212,13 @@ class MonthlySummaryCard extends StatelessWidget {
     final foreground = scheme.brightness == Brightness.dark
         ? scheme.onPrimaryContainer
         : scheme.onPrimary;
+    final custom = theme.extension<PaletteDesign>() != null;
+    final finance = FinanceColors.forBrightness(
+        ThemeData.estimateBrightnessForColor(background));
+    final spentText =
+        custom ? ensureContrast(finance.expense, background) : foreground;
+    final receivedText =
+        custom ? ensureContrast(finance.income, background) : foreground;
     final net = received - spent;
     return Material(
       color: background,
@@ -271,14 +294,14 @@ class MonthlySummaryCard extends StatelessWidget {
                     Row(children: [
                       Expanded(
                           child: _stat(context, 'Spent', spent,
-                              Icons.arrow_upward_rounded, foreground)),
+                              Icons.arrow_upward_rounded, spentText)),
                       SizedBox(
                           height: cardDimension(context, 28),
                           child: VerticalDivider(
                               color: foreground.withValues(alpha: .42))),
                       Expanded(
                           child: _stat(context, 'Received', received,
-                              Icons.arrow_downward_rounded, foreground)),
+                              Icons.arrow_downward_rounded, receivedText)),
                     ]),
                   ]),
             ),
@@ -307,6 +330,7 @@ class MonthlySummaryCard extends StatelessWidget {
                   style: TextStyle(
                       fontSize: cardDimension(context, 16),
                       fontWeight: FontWeight.w700,
+                      color: foreground,
                       fontFeatures: moneyFeatures))),
         ])),
       ]);
@@ -332,17 +356,23 @@ class SpendingBreakdown extends StatelessWidget {
   Widget build(BuildContext context) {
     final theme = Theme.of(context);
     final scheme = theme.colorScheme;
+    final surface = theme.extension<PaletteDesign>() == null
+        ? null
+        : scheme.surfaceContainerLow;
     final resolvedColors = categoryColors ??
-        resolveCategoryColors(scheme, [
-          for (final category in categories)
-            if (category.categories.length == 1) category.categories.single,
-        ]);
+        resolveCategoryColors(
+            scheme,
+            [
+              for (final category in categories)
+                if (category.categories.length == 1) category.categories.single,
+            ],
+            surface: surface);
     final colors = [
       for (final category in categories)
         category.categories.length == 1
             ? (resolvedColors[category.categories.single] ??
                 categoryColor(scheme, category.categories.single))
-            : otherCategoryColor(scheme),
+            : otherCategoryColor(scheme, surface: surface),
     ];
     final legend = Column(children: [
       for (var i = 0; i < categories.length; i++)
@@ -426,11 +456,9 @@ class SpendingBreakdown extends StatelessWidget {
         child: SizedBox.square(
             dimension: diameter,
             child: CustomPaint(
-              painter: _Donut(
-                  [for (final category in categories) category.amount / total],
-                  colors,
-                  strokeWidth: strokeWidth,
-                  outerInset: outerInset),
+              painter: _Donut([
+                for (final category in categories) category.amount / total
+              ], colors, strokeWidth: strokeWidth, outerInset: outerInset),
               child: Center(
                   child: SizedBox(
                 width: centerBoxWidth,
@@ -465,8 +493,7 @@ class SpendingBreakdown extends StatelessWidget {
                 ),
               )),
             )));
-    return DashboardPanel(
-        child: LayoutBuilder(builder: (context, constraints) {
+    return DashboardPanel(child: LayoutBuilder(builder: (context, constraints) {
       final scaledBody = MediaQuery.textScalerOf(context).scale(14);
       final compactHeader = constraints.maxWidth < 295 || scaledBody > 18;
       final stacked = constraints.maxWidth < 280 ||

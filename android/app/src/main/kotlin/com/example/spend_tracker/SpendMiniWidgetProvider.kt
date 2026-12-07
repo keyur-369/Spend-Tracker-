@@ -17,6 +17,12 @@ class SpendMiniWidgetProvider : HomeWidgetProvider() {
     ) {
         for (appWidgetId in appWidgetIds) {
             val views = RemoteViews(context.packageName, R.layout.spend_mini_widget).apply {
+                val theme = WidgetAppearance(widgetData)
+                theme.background(this, R.id.mini_widget_root, R.drawable.spend_display_bg)
+                theme.spent(this, R.id.mini_spent_label, 0xFFF87171.toInt())
+                theme.spent(this, R.id.mini_spent, 0xFFEF4444.toInt())
+                theme.received(this, R.id.mini_received_label, 0xFF4ADE80.toInt())
+                theme.received(this, R.id.mini_received, 0xFF22C55E.toInt())
                 val spent = widgetData.getString("spent", "₹0") ?: "₹0"
                 val received = widgetData.getString("received", "₹0") ?: "₹0"
 

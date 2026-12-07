@@ -7,6 +7,7 @@ import 'package:permission_handler/permission_handler.dart';
 
 import 'app_theme.dart';
 import 'dashboard_widgets.dart';
+import 'entry_editor_sheet.dart';
 import 'future_payments.dart';
 
 class FuturePaymentsScreen extends StatefulWidget {
@@ -111,9 +112,9 @@ class FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
   Future<void> _edit([FuturePayment? payment]) async {
     final owner = widget.owner;
     if (owner == null) return;
-    final details = await showDialog<_PaymentDetails>(
-      context: context,
-      builder: (_) => _PaymentDialog(payment: payment),
+    final details = await EntryEditorSheet.show<_PaymentDetails>(
+      context,
+      (_) => _PaymentEditor(payment: payment),
     );
     if (details == null || !mounted) return;
 
@@ -220,7 +221,7 @@ class FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
                         child: ListView(
                           padding: EdgeInsets.fromLTRB(
                               12,
-                              10,
+                              CurvedGradientAppBar.contentTopSpacing,
                               12,
                               widget.embedded
                                   ? 16 + MediaQuery.paddingOf(context).bottom
@@ -284,8 +285,7 @@ class FuturePaymentsScreenState extends State<FuturePaymentsScreen> {
       return true;
     }).toList();
 
-    final groups =
-        <DateTime, ({List<FuturePayment> rows, int totalPaise})>{};
+    final groups = <DateTime, ({List<FuturePayment> rows, int totalPaise})>{};
     for (final payment in filtered) {
       final month = DateTime(payment.dueDate.year, payment.dueDate.month);
       final group = groups.putIfAbsent(
@@ -592,20 +592,23 @@ class _PaymentSummary extends StatelessWidget {
 
 typedef _PaymentDetails = ({String name, int amountPaise, DateTime dueDate});
 
-class _PaymentDialog extends StatefulWidget {
-  const _PaymentDialog({this.payment});
+class _PaymentEditor extends StatefulWidget {
+  const _PaymentEditor({this.payment});
 
   final FuturePayment? payment;
 
   @override
-  State<_PaymentDialog> createState() => _PaymentDialogState();
+  State<_PaymentEditor> createState() => _PaymentEditorState();
 }
 
-class _PaymentDialogState extends State<_PaymentDialog> {
+class _PaymentEditorState extends State<_PaymentEditor> {
   final _form = GlobalKey<FormState>();
+  final _nameFocus = FocusNode();
+  final _amountFocus = FocusNode();
   late final TextEditingController _name;
   late final TextEditingController _amount;
   late DateTime _date;
+  bool _showErrors = false;
 
   @override
   void initState() {
@@ -625,6 +628,8 @@ class _PaymentDialogState extends State<_PaymentDialog> {
   void dispose() {
     _name.dispose();
     _amount.dispose();
+    _nameFocus.dispose();
+    _amountFocus.dispose();
     super.dispose();
   }
 
@@ -644,83 +649,86 @@ class _PaymentDialogState extends State<_PaymentDialog> {
       initialDate: _date,
       firstDate: DateTime(2000),
       lastDate: DateTime(2100, 12, 31),
+      helpText: 'Due date',
     );
     if (date != null && mounted) setState(() => _date = date);
   }
 
-  InputDecoration _fieldDecoration(String label) => InputDecoration(
-        labelText: label,
-        filled: true,
-        border: OutlineInputBorder(
-          borderRadius: BorderRadius.circular(14),
-          borderSide: BorderSide.none,
-        ),
-      );
+  void _submit() {
+    final amount = _parseAmount(_amount.text);
+    if (!_form.currentState!.validate() || amount == null) {
+      setState(() => _showErrors = true);
+      (amount == null ? _amountFocus : _nameFocus).requestFocus();
+      return;
+    }
+    Navigator.pop(context, (
+      name: _name.text.trim(),
+      amountPaise: amount,
+      dueDate: _date,
+    ));
+  }
 
   @override
   Widget build(BuildContext context) {
-    return AlertDialog(
-      scrollable: true,
-      shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(24)),
-      title: Text(widget.payment == null ? 'Add payment' : 'Edit payment'),
-      content: Form(
+    return EntryEditorSheet(
+      title: widget.payment == null ? 'Add payment' : 'Edit payment',
+      submitLabel: 'Save',
+      onSubmit: _submit,
+      child: Form(
         key: _form,
+        autovalidateMode: _showErrors
+            ? AutovalidateMode.onUserInteraction
+            : AutovalidateMode.disabled,
         child: Column(
           mainAxisSize: MainAxisSize.min,
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
             TextFormField(
-              controller: _name,
-              maxLength: 80,
-              textCapitalization: TextCapitalization.sentences,
-              textInputAction: TextInputAction.next,
-              decoration: _fieldDecoration('Bill name').copyWith(
-                hintText: 'Credit card bill',
-                counterText: '',
-              ),
-              validator: (value) => value == null || value.trim().isEmpty
-                  ? 'Enter a bill name'
-                  : null,
-            ),
-            const SizedBox(height: 12),
-            TextFormField(
               controller: _amount,
+              focusNode: _amountFocus,
               keyboardType:
                   const TextInputType.numberWithOptions(decimal: true),
+              textInputAction: TextInputAction.next,
+              onFieldSubmitted: (_) => _nameFocus.requestFocus(),
               inputFormatters: [
                 FilteringTextInputFormatter.allow(RegExp(r'[0-9.]')),
               ],
-              decoration: _fieldDecoration('Amount').copyWith(prefixText: '₹ '),
+              style: Theme.of(context).textTheme.headlineMedium,
+              decoration: entryEditorField(
+                context,
+                'Amount',
+                hint: '0.00',
+                amount: true,
+              ),
               validator: (value) => _parseAmount(value ?? '') == null
                   ? 'Enter an amount with up to 2 decimal places'
                   : null,
             ),
             const SizedBox(height: 16),
-            OutlinedButton.icon(
-              onPressed: _pickDate,
-              icon: const Icon(Icons.event_outlined),
-              label: Text('Due ${DateFormat('d MMM yyyy').format(_date)}'),
+            TextFormField(
+              controller: _name,
+              focusNode: _nameFocus,
+              maxLength: 80,
+              textCapitalization: TextCapitalization.sentences,
+              textInputAction: TextInputAction.done,
+              decoration: entryEditorField(
+                context,
+                'Bill name',
+                hint: 'e.g. Credit card bill',
+              ).copyWith(counterText: ''),
+              validator: (value) => value == null || value.trim().isEmpty
+                  ? 'Enter a bill name'
+                  : null,
+            ),
+            const SizedBox(height: 12),
+            EntryEditorDateTile(
+              label: 'Due date',
+              value: DateFormat('d MMM yyyy').format(_date),
+              onTap: _pickDate,
             ),
           ],
         ),
       ),
-      actions: [
-        TextButton(
-          onPressed: () => Navigator.pop(context),
-          child: const Text('Cancel'),
-        ),
-        FilledButton(
-          onPressed: () {
-            if (!_form.currentState!.validate()) return;
-            Navigator.pop(context, (
-              name: _name.text.trim(),
-              amountPaise: _parseAmount(_amount.text)!,
-              dueDate: _date,
-            ));
-          },
-          child: const Text('Save'),
-        ),
-      ],
     );
   }
 }
